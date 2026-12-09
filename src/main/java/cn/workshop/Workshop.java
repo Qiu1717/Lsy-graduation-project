@@ -42,52 +42,139 @@ class Workshop {
             && allowed.containsAll(selected), "请选择有效且不重复的适配工位");
     }
 
+    void editStation(String code, String name, Boolean enabled) {
+        found(db.lockStation(code));
+        var current = found(db.station(code));
+        db.renameStation(code,label(name));
+        if (enabled != null && enabled != current.enabled() && db.updateStationAvailability(code,enabled) == 0)
+            db.addStationAvailability(code,enabled);
+    }
+    void lockFitStations(List<String> stations) {
+        validStations(stations, db.stations().stream().map(Station::code).toList());
+        stations.stream().sorted().forEach(db::lockStation);
+    }
     void model(String code, String name, List<String> stations) {
-        validStations(stations, db.stations().stream().map(Named::code).toList());
+        lockFitStations(stations);
         db.addModel(id(code), label(name));
         stations.forEach(s -> db.addModelFit(code, s));
     }
+    void editModel(String code, String name, List<String> stations) {
+        lockFitStations(stations);
+        found(db.lockModel(code));
+        db.renameModel(code,label(name));
+        db.clearModelFits(code);
+        stations.forEach(s -> db.addModelFit(code,s));
+    }
     void fixture(String code, String model, String location, List<String> stations, String actor) {
+        lockFitStations(stations);
+        found(db.lockModel(id(model)));
         validStations(stations, db.modelFits().stream().filter(f -> f.owner().equals(model)).map(Fit::station).toList());
         db.addFixture(id(code), model, label(location));
         stations.forEach(s -> db.addFit(code, s));
         db.event(code, null, "IDLE", actor, "登记入库", null, "");
     }
+    record Relocation(String previousLocation, String location) {}
+    void relocate(String code, Relocation input, String actor) {
+        var fixture = found(db.lockFixture(code));
+        conflict(!fixture.state().equals("BORROWED"), "夹具已借出，请先归还再修改存放位置");
+        String location = label(input.location());
+        if (location.equals(fixture.location())) return;
+        conflict(fixture.location().equals(input.previousLocation()), "夹具位置已更新，请核对当前位置后再保存");
+        db.relocate(code,location);
+        db.logLocation(code,fixture.location(),location,actor);
+    }
+
+    Station lockStation(String code) {
+        return db.lockStation(code) == null ? null : db.station(code);
+    }
 
     record Need(String model, int quantity) {}
     record NewJob(String code, String station, String operator, List<Need> lines) {}
-    void createJob(NewJob input) {
-        var operator = found(db.account(id(input.operator())));
-        check(operator.role().equals("OPERATOR"), "须选择操作员");
-        check(db.stations().stream().anyMatch(s -> s.code().equals(input.station())), "工位不存在");
-        check(input.lines() != null && !input.lines().isEmpty(), "请添加需求明细");
+    record EditJob(String station, String operator, List<Need> lines, Long revision) {}
+    record OrderPlan(Job job, List<Line> lines, List<Match> matches, List<OrderChange> changes) {}
+
+    void validateJob(String station, String operatorCode, List<Need> lines) {
+        var destination = lockStation(id(station));
+        check(destination != null && destination.enabled(), "请选择已启用的工位");
+        var operator = found(db.lockAccount(id(operatorCode)));
+        check(operator.enabled() && operator.role().equals("OPERATOR"), "请选择已启用的操作员");
+        check(lines != null && !lines.isEmpty(), "请添加需求明细");
         var knownModels = db.models().stream().map(Named::code).toList();
         var seen = new HashSet<String>();
-        for (var line : input.lines()) {
+        for (var line : lines) {
             check(line != null && knownModels.contains(line.model()) && seen.add(line.model())
                 && line.quantity() >= 1 && line.quantity() <= 999, "型号须存在且不重复，数量范围 1 至 999");
         }
-        db.addJob(id(input.code()), input.station(), operator.code());
-        input.lines().forEach(l -> db.addLine(input.code(), l.model(), l.quantity()));
+    }
+    void createJob(NewJob input) {
+        String code = id(input.code());
+        validateJob(input.station(),input.operator(),input.lines());
+        db.addJob(code,input.station(),input.operator());
+        input.lines().forEach(l -> db.addLine(code,l.model(),l.quantity()));
+    }
+    void checkRevision(String code, Long revision) {
+        check(revision != null, "请重新打开工单获取最新资料");
+        conflict(db.revision(code) == revision, "工单资料已更新，请核对最新内容后再操作");
+    }
+    Job pendingJob(String code) {
+        var job = found(db.lockJob(code));
+        conflict("PENDING".equals(job.status()), "仅可操作待分配工单，请查看最新状态");
+        return job;
+    }
+    void editJob(String code, EditJob input, String actor) {
+        var job = pendingJob(code);
+        checkRevision(code,input.revision());
+        validateJob(input.station(),input.operator(),input.lines());
+        if (!job.operator().equals(input.operator())) db.preserveEventOwner(code,job.operator());
+        db.editJob(code,input.station(),input.operator());
+        db.clearLines(code);
+        input.lines().forEach(l -> db.addLine(code,l.model(),l.quantity()));
+        db.logJobChange(code,actor,"修改工单");
+    }
+    void voidJob(String code, Long revision, String actor) {
+        pendingJob(code);
+        checkRevision(code,revision);
+        db.jobState(code,"CANCELLED");
+        db.logJobChange(code,actor,"取消工单");
+    }
+    OrderPlan plan(String code, Account user) {
+        var job = found(db.job(code));
+        var lines = db.jobLines(code);
+        var matches = "MANAGER".equals(user.role()) && "PENDING".equals(job.status())
+            ? candidates(job,lines) : List.<Match>of();
+        return new OrderPlan(job,lines,matches,db.changes(code));
     }
     List<Match> match(String code) {
         var job = found(db.job(code));
-        return db.jobLines(code).stream().map(l -> {
+        conflict("PENDING".equals(job.status()), "仅待分配工单可匹配夹具");
+        return candidates(job,db.jobLines(code));
+    }
+    List<Match> candidates(Job job, List<Line> lines) {
+        return lines.stream().map(l -> {
             var available = db.candidates(job.station(), l.model());
             return new Match(l.model(), l.quantity(), Math.max(0, l.quantity() - available.size()), available);
         }).toList();
     }
     void assign(String code, List<String> selected, String actor) {
-        var job = found(db.lockJob(code));
-        conflict(job.status().equals("PENDING"), "工单状态已变化，请刷新");
+        assign(code,selected,actor,null);
+    }
+    void assign(String code, List<String> selected, String actor, Long revision) {
+        var job = pendingJob(code);
+        if (revision != null) checkRevision(code,revision);
+        var station = found(lockStation(job.station()));
+        conflict(station.enabled(), "目标工位已停用，请先修改工单并选择启用的工位");
+        var operator = found(db.lockAccount(job.operator()));
+        conflict(operator.enabled() && operator.role().equals("OPERATOR"), "指定操作员已停用或角色已变更，请先修改工单并重新指定操作员");
         check(selected != null && selected.stream().noneMatch(Objects::isNull) && new HashSet<>(selected).size() == selected.size(), "请选择不重复的实物");
         var required = new HashMap<String,Integer>();
         db.jobLines(code).forEach(l -> required.put(l.model(), l.quantity()));
+        required.keySet().stream().sorted().forEach(db::lockModel);
         var actual = new HashMap<String,Integer>();
         var locked = new ArrayList<Fixture>();
         for (String fixture : selected.stream().sorted().toList()) {
             var f = found(db.lockFixture(fixture));
-            conflict(f.state().equals("IDLE") && db.fitsAt(f.code(), job.station()) == 1, "夹具已被占用或不适配，请刷新候选清单");
+            conflict(f.state().equals("IDLE") && required.containsKey(f.model()) && db.fitsAt(f.code(), job.station()) == 1,
+                "夹具已被占用或不适配，请刷新候选清单");
             actual.merge(f.model(), 1, Integer::sum);
             locked.add(f);
         }
@@ -103,6 +190,7 @@ class Workshop {
         conflict(fixtures.size() == count && fixtures.stream().allMatch(f -> f.state().equals("ALLOCATED")), "仅可在整单领用前撤销");
         fixtures.forEach(f -> change(f, "IDLE", code, actor, "撤销分配", "", f.location()));
         db.jobState(code, "PENDING");
+        db.logJobChange(code,actor,"撤销整单分配");
     }
     void change(Fixture f, String target, String job, String actor, String action, String note, String location) {
         var occupied = target.equals("ALLOCATED") || target.equals("BORROWED");
@@ -119,7 +207,7 @@ class Workshop {
             var f = found(db.lockFixture(code));
             boolean service = action.equals("service");
             conflict(f.state().equals(service ? "IDLE" : "MAINTENANCE"), "当前状态无法执行该操作");
-            String linked = service ? null : db.history(code).get(0).orderCode();
+            String linked = service ? null : db.lastEventOrder(code);
             change(f, service ? "MAINTENANCE" : "IDLE", linked, user.code(),
                 service ? "登记送修" : "维修完成", note, service ? "维修区" : "工装库");
             return;
@@ -135,18 +223,78 @@ class Workshop {
             borrow ? "登记领用" : damaged ? "损坏归还送修" : "完好归还", note, borrow ? "工位 " + job.station() : damaged ? "维修区" : "工装库");
         if (!borrow && db.assigned(job.code()).isEmpty()) db.jobState(job.code(), "DONE");
     }
-    record History(List<Event> events, List<Idle> idle) {}
-    History history(String code) {
+    static String operatorScope(Account user) {
+        return "OPERATOR".equals(user.role()) ? user.code() : null;
+    }
+
+    List<Event> orderHistory(String code, Account user) {
+        var job = found(db.job(code));
+        String operator = operatorScope(user);
+        if (operator != null && !operator.equals(job.operator()))
+            throw new ResponseStatusException(FORBIDDEN, "只能查看本人负责工单的流转记录");
+        return db.events(null, job.code(), operator, false);
+    }
+
+    record Maintenance(Event started, Event finished, long seconds) {}
+    record Allocation(String status, Event assigned, Event borrowed, Event ended) {}
+    record Usage(long idleSeconds, Long currentIdleSeconds, long allocatedSeconds, long borrowedSeconds,
+                 long maintenanceSeconds, LocalDateTime measuredAt) {}
+    record History(List<Event> events, List<Idle> idle, List<Maintenance> maintenance, List<LocationChange> locations,
+                   List<Allocation> allocations, Usage usage) {}
+
+    private static List<Allocation> allocations(List<Event> events) {
+        List<Allocation> rounds = new ArrayList<>();
+        Event assigned = null;
+        Event borrowed = null;
+        for (int i = events.size() - 1; i >= 0; i--) {
+            Event event = events.get(i);
+            if (event.orderCode() == null) continue;
+            if ("ALLOCATED".equals(event.toState())) {
+                assigned = event;
+                borrowed = null;
+            } else if (assigned != null && assigned.orderCode().equals(event.orderCode())) {
+                if ("BORROWED".equals(event.toState())) {
+                    borrowed = event;
+                } else if ("ALLOCATED".equals(event.fromState()) || "BORROWED".equals(event.fromState())) {
+                    String status = "BORROWED".equals(event.fromState()) ? "RETURNED" : "REVOKED";
+                    rounds.add(new Allocation(status,assigned,borrowed,event));
+                    assigned = null;
+                    borrowed = null;
+                }
+            }
+        }
+        if (assigned != null) rounds.add(new Allocation("ACTIVE",assigned,borrowed,null));
+        Collections.reverse(rounds);
+        return rounds;
+    }
+
+    History history(String code, Account user) {
         found(db.fixture(code));
-        var events = db.history(code);
+        String operator = operatorScope(user);
+        var events = db.events(code, null, operator, false);
+        var allocations = allocations(events);
+        if (operator != null) return new History(events, List.of(), List.of(), List.of(), allocations, null);
         var idle = new ArrayList<Idle>();
+        var maintenance = new ArrayList<Maintenance>();
+        var elapsed = new HashMap<String, Duration>();
         var now = LocalDateTime.now();
         for (int i = 0; i < events.size(); i++) {
             Event e = events.get(i);
-            if (!e.toState().equals("IDLE")) continue;
-            var end = i == 0 ? null : events.get(i - 1).happened();
-            idle.add(new Idle(e.happened(), end, Math.max(0, Duration.between(e.happened(), end == null ? now : end).getSeconds())));
+            Event next = i == 0 ? null : events.get(i - 1);
+            var end = next == null ? now : next.happened();
+            var interval = FixtureStatistics.interval(e.happened(),end);
+            elapsed.merge(e.toState(), interval, Duration::plus);
+            long seconds = interval.getSeconds();
+            if (e.toState().equals("IDLE"))
+                idle.add(new Idle(e.happened(), next == null ? null : end, seconds));
+            if (e.toState().equals("MAINTENANCE"))
+                maintenance.add(new Maintenance(e, next, seconds));
         }
-        return new History(events, idle);
+        Long currentIdle = idle.isEmpty() || idle.get(0).end() != null ? null : idle.get(0).seconds();
+        var usage = new Usage(elapsed.getOrDefault("IDLE",Duration.ZERO).getSeconds(),currentIdle,
+            elapsed.getOrDefault("ALLOCATED",Duration.ZERO).getSeconds(),
+            elapsed.getOrDefault("BORROWED",Duration.ZERO).getSeconds(),
+            elapsed.getOrDefault("MAINTENANCE",Duration.ZERO).getSeconds(),now);
+        return new History(events, idle, maintenance, db.locations(code), allocations, usage);
     }
 }

@@ -12,7 +12,7 @@ if not exist "target\fixture-demo-0.1.0.jar" (
 )
 echo Open http://127.0.0.1:18761/
 echo Keep this window open while using the demo. Press Ctrl+C to stop.
-powershell.exe -NoProfile -File ".\local-login.ps1"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File ".\local-login.ps1"
 if errorlevel 1 goto failed
 exit /b 0
 :failed

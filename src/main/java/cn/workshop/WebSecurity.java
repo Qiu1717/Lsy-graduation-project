@@ -41,7 +41,7 @@ class WebSecurity {
                 .accessDeniedHandler((req,res,e) -> error(res,403,"操作未获授权，请刷新页面或先修改初始密码")))
             .authorizeHttpRequests(c -> c
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-                .requestMatchers(HttpMethod.GET,"/","/index.html","/assets/**","/favicon.ico","/api/csrf").permitAll()
+                .requestMatchers(HttpMethod.GET,"/","/index.html","/assets/**","/favicon.ico","/api/csrf","/api/login-options").permitAll()
                 .requestMatchers(HttpMethod.POST,"/api/login").permitAll()
                 .requestMatchers("/api/me","/api/password","/api/logout").authenticated()
                 .requestMatchers("/api/**").hasAuthority("WORKSPACE")
@@ -65,7 +65,7 @@ class WebSecurity {
             var session = request.getSession(false);
             if (session != null && session.getAttribute("user") instanceof String code) {
                 var state = store.status(code);
-                if (state != null && Long.valueOf(state.revision()).equals(session.getAttribute("revision"))) {
+                if (state != null && state.enabled() && Long.valueOf(state.revision()).equals(session.getAttribute("revision"))) {
                     var authority = new SimpleGrantedAuthority(state.mustChange() ? "CHANGE_PASSWORD" : "WORKSPACE");
                     var context = SecurityContextHolder.createEmptyContext();
                     context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(state, null, List.of(authority)));

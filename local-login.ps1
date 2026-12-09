@@ -1,20 +1,45 @@
 ﻿param([switch]$Show)
 $ErrorActionPreference = 'Stop'
-# Use the built-in modules for the PowerShell runtime that is actually running.
+# 使用当前 PowerShell 自带的模块。
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 Set-Location -LiteralPath $PSScriptRoot
 $dir = Join-Path $PSScriptRoot '.demo'
 $vault = Join-Path $dir 'initial-logins.xml'
 $accounts = 'admin','manager','operator'
 
+function Find-JavaRuntime {
+    $jdkDirectory = Join-Path $env:USERPROFILE '.jdks'
+    $candidates = @(
+        if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' }
+        Get-Command java.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object Source
+        if (Test-Path -LiteralPath $jdkDirectory) {
+            Get-ChildItem -LiteralPath $jdkDirectory -Directory | Sort-Object LastWriteTime -Descending |
+                ForEach-Object { Join-Path $_.FullName 'bin\java.exe' }
+        }
+    )
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $version = @(& $candidate --version 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $version.Count -gt 0 -and $version[0] -match '^(?:java|openjdk)\s+(\d+)' -and [int]$Matches[1] -ge 17) {
+                return $candidate
+            }
+        } catch { continue }
+    }
+    throw '未找到可运行的 Java 17 或更高版本。请将 JAVA_HOME 指向已安装的 JDK。'
+}
+
 if (-not $Show) {
+    $javaExecutable = Find-JavaRuntime
     $folder = [IO.Directory]::CreateDirectory($dir)
     if ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '数据目录必须是项目下的本机目录。' }
     $access = [Security.AccessControl.AccessControlSections]::Access
     $acl = [Security.AccessControl.DirectorySecurity]::new($dir, $access)
     $previousRules = $acl.GetSecurityDescriptorSddlForm($access)
     $acl.SetAccessRuleProtection($true, $false)
-    foreach ($rule in @($acl.Access)) { $null = $acl.RemoveAccessRuleSpecific($rule) }
+    foreach ($rule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+        $acl.RemoveAccessRuleSpecific($rule)
+    }
     $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
     $adminsSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
@@ -67,7 +92,7 @@ foreach ($record in $records) {
     [Environment]::SetEnvironmentVariable('FIXTURE_INITIAL_' + $record.UserName.ToUpperInvariant(), $record.GetNetworkCredential().Password, 'Process')
 }
 try {
-    & java -jar 'target/fixture-demo-0.1.0.jar'
+    & $javaExecutable -jar 'target/fixture-demo-0.1.0.jar' '--fixture.login.demo.shortcuts=true'
     exit $LASTEXITCODE
 } finally {
     foreach ($account in $accounts) {

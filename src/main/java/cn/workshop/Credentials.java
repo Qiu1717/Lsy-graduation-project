@@ -13,14 +13,15 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Mapper
 interface CredentialStore {
-    record Status(String code, long revision, boolean mustChange) {}
-    record Locked(String code, String passwordHash, long revision, boolean mustChange, int failures, long lockedUntil) {}
+    record Status(String code, long revision, boolean mustChange, boolean enabled) {}
+    record Locked(String code, String passwordHash, long revision, boolean mustChange, int failures, long lockedUntil, boolean enabled) {}
 
-    @Select("SELECT code,revision,must_change FROM account_security WHERE code=#{code}")
+    @Select("SELECT s.code,s.revision,s.must_change,COALESCE(v.enabled,TRUE) AS enabled FROM account_security s LEFT JOIN account_availability v ON v.code=s.code WHERE s.code=#{code}")
     Status status(String code);
     @Select("""
-        SELECT a.code,a.password_hash,s.revision,s.must_change,s.failures,s.locked_until
-        FROM app_account a JOIN account_security s ON a.code=s.code WHERE a.code=#{code} FOR UPDATE
+        SELECT a.code,a.password_hash,s.revision,s.must_change,s.failures,s.locked_until,COALESCE(v.enabled,TRUE) AS enabled
+        FROM app_account a JOIN account_security s ON a.code=s.code
+        LEFT JOIN account_availability v ON v.code=a.code WHERE a.code=#{code} FOR UPDATE
         """)
     Locked lock(String code);
     @Insert("INSERT INTO account_security(code,must_change) VALUES(#{code},#{mustChange})")
@@ -40,11 +41,13 @@ class Credentials {
     private static final int MAX_FAILURES = 5;
     private static final long PAUSE = Duration.ofMinutes(15).toMillis();
     private final CredentialStore db;
+    private final Store accounts;
     private final BCryptPasswordEncoder bcrypt;
     private final String dummyHash;
 
-    Credentials(CredentialStore db, BCryptPasswordEncoder bcrypt) {
+    Credentials(CredentialStore db, Store accounts, BCryptPasswordEncoder bcrypt) {
         this.db = db;
+        this.accounts = accounts;
         this.bcrypt = bcrypt;
         this.dummyHash = bcrypt.encode(UUID.randomUUID().toString());
     }
@@ -63,7 +66,8 @@ class Credentials {
     }
 
     private CredentialStore.Locked verify(String code, String supplied) {
-        CredentialStore.Locked row = code == null || !code.matches("[A-Za-z0-9_-]{1,40}") ? null : db.lock(code);
+        CredentialStore.Locked row = code != null && code.matches("[A-Za-z0-9_-]{1,40}")
+            && accounts.lockAccountCode(code) != null ? db.lock(code) : null;
         long now = System.currentTimeMillis();
         if (row != null && row.lockedUntil() > now) throw rejected();
         boolean valid = fitsBcrypt(supplied) && bcrypt.matches(supplied, row == null ? dummyHash : row.passwordHash());
@@ -74,14 +78,15 @@ class Credentials {
             throw rejected();
         }
         if (row.failures() != 0) db.attempts(row.code(), 0, 0);
+        if (!row.enabled()) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"账号已停用，请联系系统管理员");
         return row;
     }
 
-    // Authentication failures must commit their counters, even when the HTTP response is 401.
+    // 登录失败时也需要保存失败次数。
     @Transactional(noRollbackFor = ResponseStatusException.class)
     public CredentialStore.Status login(String code, String password) {
         var row = verify(code, password);
-        return new CredentialStore.Status(row.code(), row.revision(), row.mustChange());
+        return new CredentialStore.Status(row.code(), row.revision(), row.mustChange(), row.enabled());
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, noRollbackFor = ResponseStatusException.class)
@@ -105,6 +110,7 @@ class Credentials {
     @Transactional
     public void replace(String code, String next, boolean temporary) {
         validateNew(next);
+        Workshop.found(accounts.lockAccountCode(code));
         Workshop.found(db.lock(code));
         db.hash(code, bcrypt.encode(next));
         db.rotate(code, temporary);
