@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   CalendarDays,
   ChartColumn,
@@ -15,6 +15,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
   Search,
   UsersRound,
   X,
@@ -22,32 +23,81 @@ import {
 import Dialogs from './Dialogs.vue'
 import FixtureStatistics from './FixtureStatistics.vue'
 import StationBoard from './StationBoard.vue'
+import QuickFind from './QuickFind.vue'
 import { operatorTasks, stationOverview } from './workbench.js'
 import { api, roles, states, phases, nameOf, stamp, duration, accountActions } from './ui.js'
 const props = defineProps({ db: Object, refresh: Function })
 defineEmits(['logout', 'password'])
 const page = ref('工作台'),
   navOpen = ref(false),
-  query = ref(''),
-  filter = ref(''),
   dialog = ref(null),
   toast = ref('')
+const queries = reactive({}), filters = reactive({})
+const query = computed({ get: () => queries[page.value] || '', set: v => { queries[page.value] = v } })
+const filter = computed({ get: () => filters[page.value] || '', set: v => { filters[page.value] = v } })
+const statistics = ref(null), quickFind = ref(null), refreshing = ref(false), refreshError = ref('')
 const sidebar = ref(null), mobileToggle = ref(null), pageTitle = ref(null)
 const collapsed = ref(false)
 const mobileWidth = window.matchMedia('(max-width: 720px)')
 let timer
-function inform(msg) {
+function inform(msg, warning = false) {
+  if (warning) {
+    refreshError.value = msg
+    return
+  }
   toast.value = msg
   clearTimeout(timer)
   timer = setTimeout(() => (toast.value = ''), 3500)
+}
+function afterSave(msg, warning) {
+  if (!warning && statistics.value) statistics.value.search()
+  inform(msg, warning)
+}
+async function syncWorkspace() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await props.refresh()
+    const reportReady = await statistics.value?.search()
+    refreshError.value = ''
+    if (reportReady !== false) inform('工作台数据已刷新')
+  } catch (error) {
+    refreshError.value = error.message
+  } finally {
+    refreshing.value = false
+  }
+}
+function findShortcut(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !navOpen.value && !dialog.value) {
+    e.preventDefault()
+    quickFind.value.show()
+  }
 }
 const manager = computed(() => props.db.user.role === 'MANAGER'),
   admin = computed(() => props.db.user.role === 'ADMIN')
 const overview = computed(() => stationOverview(props.db))
 const tasks = computed(() => operatorTasks(props.db))
 const byRole = computed(() => Object.entries(roles).map(([key, label]) => ({
-  label, count: props.db.accounts.filter(a => a.role === key).length,
+  key, label, count: props.db.accounts.filter(a => a.role === key).length,
 })))
+const staffRole = ref('')
+function showRole(key) {
+  go('账号管理')
+  staffRole.value = key
+}
+const orderProgress = computed(() => {
+  const progress = new Map()
+  for (const f of props.db.fixtures) {
+    if (!f.orderCode) continue
+    const counts = progress.get(f.orderCode) || { ALLOCATED: 0, BORROWED: 0 }
+    counts[f.state]++
+    progress.set(f.orderCode, counts)
+  }
+  return new Map([...progress].map(([code, counts]) => [code, [
+    counts.ALLOCATED && '待领 ' + counts.ALLOCATED,
+    counts.BORROWED && '待还 ' + counts.BORROWED,
+  ].filter(Boolean).join(' · ')]))
+})
 const nav = computed(() => [
   { name: '工作台', icon: LayoutDashboard, group: '车间业务' },
   { name: '工单管理', icon: ClipboardList },
@@ -91,7 +141,7 @@ const pendingCount = computed(() => props.db.orders.filter((o) => o.status === '
 const queue = computed(() =>
   [
     ...props.db.orders.filter((o) => o.status === 'PENDING'),
-    ...props.db.orders.filter((o) => o.status !== 'PENDING'),
+    ...props.db.orders.filter((o) => o.status === 'ACTIVE'),
   ].slice(0, 5),
 )
 const metrics = computed(() => [
@@ -142,7 +192,8 @@ const ledgerTotal = computed(() => Object.values(ledger.value?.counts || {}).red
 const idleValid = computed(() => idleDays.value === '' ||
   (Number.isInteger(idleDays.value) && idleDays.value >= 0 && idleDays.value <= 3650))
 
-watch([query, filter, fixtureModel, fixtureStation, fixtureLocation, idleDays], () => { ledgerPage.value = 1 })
+watch([() => queries['夹具台账'], () => filters['夹具台账'], fixtureModel, fixtureStation, fixtureLocation, idleDays],
+  () => { ledgerPage.value = 1 })
 watch([page, query, filter, fixtureModel, fixtureStation, fixtureLocation, idleDays, ledgerPage, () => props.db, ledgerRetry],
   (_, __, onCleanup) => {
     if (page.value !== '夹具台账') return
@@ -190,6 +241,7 @@ function idleDuration(since, measuredAt) {
 }
 const accounts = computed(() =>
   props.db.accounts.filter((a) =>
+    (!staffRole.value || a.role === staffRole.value) &&
     (!filter.value || (a.enabled ? 'enabled' : 'disabled') === filter.value) &&
     matches(a.code, a.name, roles[a.role]),
   ),
@@ -201,8 +253,10 @@ const pageAccounts = computed(() => {
   const start = (accountsPage.value - 1) * accountsPageSize
   return accounts.value.slice(start, start + accountsPageSize)
 })
-watch([query, filter], () => { accountsPage.value = 1 })
-watch(accountsPages, (pages) => { accountsPage.value = Math.min(accountsPage.value, pages) })
+watch([() => queries['账号管理'], () => filters['账号管理'], staffRole], () => { accountsPage.value = 1 })
+watch([page, accountsPages], ([name, pages]) => {
+  if (name === '账号管理') accountsPage.value = Math.min(accountsPage.value, pages)
+})
 const orders = computed(() =>
   props.db.orders.filter(
     (o) =>
@@ -242,24 +296,35 @@ function keepNavFocus(event) {
 function syncNav(event) {
   if (!event.matches) navOpen.value = false
 }
-onMounted(() => mobileWidth.addEventListener('change', syncNav))
+onMounted(() => {
+  mobileWidth.addEventListener('change', syncNav)
+  window.addEventListener('keydown', findShortcut)
+})
 onBeforeUnmount(() => {
   mobileWidth.removeEventListener('change', syncNav)
+  window.removeEventListener('keydown', findShortcut)
   clearTimeout(timer)
 })
 async function go(name, key = '') {
   selectedState.value = ''
   page.value = name
-  filter.value = key
-  query.value = ''
-  fixtureModel.value = ''
-  fixtureStation.value = ''
-  fixtureLocation.value = ''
-  idleDays.value = ''
-  ledgerPage.value = 1
+  // 侧栏返回时保留各页的条件。指标、看板等明确指向一组新结果的入口重置目标页。
+  if (key !== null) {
+    filter.value = key
+    query.value = ''
+    if (name === '夹具台账') {
+      fixtureModel.value = fixtureStation.value = fixtureLocation.value = idleDays.value = ''
+      ledgerPage.value = 1
+    }
+    if (name === '账号管理') {
+      staffRole.value = ''
+      accountsPage.value = 1
+    }
+  }
   navOpen.value = false
   await nextTick()
   pageTitle.value?.focus()
+  window.scrollTo(0, 0)
 }
 function demand(code) {
   return props.db.lines.filter((l) => l.orderCode === code)
@@ -270,13 +335,20 @@ function fit(code, list) {
     .map((f) => f.station)
     .join(' / ')
 }
+const setupStep = computed(() => {
+  if (admin.value) return 'account'
+  if (!props.db.stations.length) return 'station'
+  if (!props.db.models.length) return 'model'
+  if (!props.db.fixtures.length) return 'fixture'
+  return 'order'
+})
 const newKind = computed(
   () =>
-    ({ 工作台: 'order', 工单管理: 'order', 夹具台账: 'fixture', 工位与型号: 'station', 账号管理: 'account' })[
+    ({ 工作台: setupStep.value, 工单管理: 'order', 夹具台账: 'fixture', 工位与型号: 'station', 账号管理: 'account' })[
       page.value
     ],
 )
-const newLabel = { order: '登记工单', fixture: '登记夹具', station: '新增工位', account: '新增账号' }
+const newLabel = { order: '登记工单', fixture: '登记夹具', station: '新增工位', model: '新增型号', account: '新增账号' }
 watch(
   () => props.db.user.role,
   () => go('工作台'),
@@ -310,7 +382,7 @@ watch(
             :aria-label="n.name"
             :title="collapsed ? n.name : undefined"
             :class="{ active: page === n.name }"
-            @click="go(n.name)"
+            @click="go(n.name, null)"
           >
             <component :is="n.icon" :size="18" :stroke-width="1.5" aria-hidden="true" />
             <span>{{ n.name }}</span>
@@ -361,17 +433,28 @@ watch(
         >
           <Menu :size="18" :stroke-width="1.5" aria-hidden="true" />
         </button>
-        <span class="system-title">车间夹具配置管理系统</span>
+        <span class="system-title"><span>车间</span>夹具<span>配置</span>管理系统</span>
+        <button class="find-trigger" aria-label="全局搜索" aria-keyshortcuts="Control+k Meta+k" @click="quickFind.show()">
+          <Search :size="16" :stroke-width="1.5" /><span>查找工单或夹具</span><kbd>Ctrl K</kbd>
+        </button>
+        <button class="refresh" aria-label="刷新数据" title="刷新数据" :disabled="refreshing" @click="syncWorkspace">
+          <RefreshCw :size="16" :stroke-width="1.5" :class="{ spin: refreshing }" />
+        </button>
         <span class="date"><CalendarDays :size="16" :stroke-width="1.5" />{{ today }}</span>
       </header>
       <main class="canvas">
+        <p v-if="refreshError" role="alert" class="error sync-error">{{ refreshError }}
+          <button class="link" :disabled="refreshing" @click="syncWorkspace">重新刷新</button>
+        </p>
         <div class="page-head">
           <div>
             <h1 ref="pageTitle" tabindex="-1">{{ page === '工作台' ? '车间工作台' : page }}</h1>
             <p v-if="hints[page]">{{ hints[page] }}</p>
+            <p v-else-if="admin && db.accounts.length === 1">请先为工装管理员和操作员分别创建账号。</p>
+            <p v-else-if="manager && setupStep !== 'order'">依次登记工位、夹具型号和实物，即可匹配首张工单。</p>
           </div>
           <div class="head-tools">
-            <button v-if="(manager && newKind) || (admin && page === '账号管理')" class="primary" @click="open(newKind)">
+            <button v-if="(manager && newKind) || (admin && newKind === 'account')" class="primary" @click="open(newKind)">
               <Plus :size="16" :stroke-width="1.5" />{{ newLabel[newKind] }}
             </button>
           </div>
@@ -392,9 +475,12 @@ watch(
             </section>
             <section class="panel">
               <div class="panel-head"><h2>角色分布</h2><span class="muted">共 {{ db.accounts.length }} 个账号</span></div>
-              <div v-for="role in byRole" :key="role.label" class="work-row">
-                <span>{{ role.label }}</span><b class="quantity">{{ role.count }} 人</b>
-              </div>
+              <button v-for="role in byRole" :key="role.key" class="work-row role-row" @click="showRole(role.key)">
+                <span>{{ role.label }}</span>
+                <span class="role-bar" aria-hidden="true"><i :style="{width: role.count / db.accounts.length * 100 + '%'}"></i></span>
+                <b class="quantity">{{ role.count }} 人</b>
+                <ChevronRight :size="16" :stroke-width="1.5" />
+              </button>
             </section>
           </div>
           <section v-else-if="!manager" class="panel tasks">
@@ -456,13 +542,13 @@ watch(
                         </span>
                       </td>
                       <td>
-                        <span :class="['badge', o.status]">{{ phases[o.status] }}</span>
+                        <span :class="['badge', o.status]">{{ orderProgress.get(o.code) || phases[o.status] }}</span>
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <p v-if="!db.orders.length" class="empty">暂无工单</p>
+              <p v-if="!queue.length" class="empty">暂无待分配或执行中的工单</p>
             </section>
             <section class="panel state-panel">
               <div class="panel-head">
@@ -517,9 +603,10 @@ watch(
             <p v-else class="empty">暂无流转记录</p>
           </section>
         </template>
-        <FixtureStatistics v-if="page === '夹具统计'" :models="db.models" :stations="db.stations"
-          @fixture="code => open('history', db.fixtures.find(f => f.code === code))" />
-        <StationBoard v-if="page === '工位与型号' && (manager || admin)" :stations="overview" @open="open" @ledger="showStation" />
+        <KeepAlive>
+          <FixtureStatistics v-if="page === '夹具统计'" ref="statistics" :models="db.models" :stations="db.stations"
+            @fixture="code => open('history', db.fixtures.find(f => f.code === code))" />
+        </KeepAlive>
         <section v-if="page === '夹具台账' || page === '工单管理'" class="panel registry">
           <div class="toolbar">
             <div class="tabs" role="group" aria-label="筛选状态">
@@ -592,7 +679,10 @@ watch(
                   <td class="record-status">
                     <span :class="['badge', f.state]">{{ states[f.state] }}</span>
                   </td>
-                  <td data-label="占用工单" class="mono">{{ f.orderCode || '—' }}</td>
+                  <td data-label="占用工单">
+                    <button v-if="f.orderCode" class="code-link" @click="open('job', { code: f.orderCode })">{{ f.orderCode }}</button>
+                    <span v-else>—</span>
+                  </td>
                   <td data-label="连续闲置">{{ idleDuration(f.idleSince, ledger.measuredAt) }}</td>
                   <td class="record-action">
                     <button class="link" :aria-label="'查看详情 ' + f.code" @click="open('history', f)">
@@ -624,7 +714,7 @@ watch(
                   </td>
                   <td data-label="操作员">{{ nameOf(db.accounts, o.operator) }}</td>
                   <td class="record-status">
-                    <span :class="['badge', o.status]">{{ phases[o.status] }}</span>
+                    <span :class="['badge', o.status]">{{ orderProgress.get(o.code) || phases[o.status] }}</span>
                   </td>
                   <td class="record-action">
                     <button class="link" @click="open('job', o)">
@@ -653,6 +743,7 @@ watch(
             <Search :size="16" :stroke-width="1.5" aria-hidden="true" />
             <input v-model="query" aria-label="搜索工位或型号" placeholder="搜索工位或型号" />
           </div>
+          <StationBoard v-if="manager || admin" :stations="overview.filter(s => matches(s.code, s.name))" @open="open" @ledger="showStation" />
           <section class="panel">
             <div class="panel-head">
               <h2>工位资料</h2>
@@ -716,6 +807,10 @@ watch(
               <button v-for="(label, key) in { '': '全部', enabled: '已启用', disabled: '已停用' }" :key="key"
                 :aria-pressed="filter === key" @click="filter = key">{{ label }}</button>
             </div>
+            <select v-model="staffRole" aria-label="筛选角色">
+              <option value="">全部角色</option>
+              <option v-for="(label, key) in roles" :key="key" :value="key">{{ label }}</option>
+            </select>
             <div class="search">
               <Search :size="16" :stroke-width="1.5" aria-hidden="true" />
               <input v-model="query" aria-label="搜索账号" placeholder="搜索账号、姓名或角色" />
@@ -765,6 +860,7 @@ watch(
         </section>
       </main>
     </div>
+    <QuickFind ref="quickFind" :db="db" @open="open" />
     <Dialogs
       v-if="dialog"
       :key="dialog.kind + '-' + (dialog.item?.code || '')"
@@ -774,7 +870,7 @@ watch(
       :db="db"
       :refresh="refresh"
       @close="dialog = null"
-      @notice="inform"
+      @notice="afterSave"
     />
     <div v-if="toast" class="toast" role="status"><Check :size="16" :stroke-width="1.5" />{{ toast }}</div>
   </div>

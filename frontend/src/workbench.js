@@ -14,7 +14,11 @@ export function stationOverview(db) {
     if (station.enabled && f.state === 'IDLE')
       station.available.set(f.model, (station.available.get(f.model) || 0) + 1)
   }
-  const needs = Map.groupBy(db.lines, line => line.orderCode)
+  const needs = new Map()
+  for (const line of db.lines) {
+    if (!needs.has(line.orderCode)) needs.set(line.orderCode, [])
+    needs.get(line.orderCode).push(line)
+  }
   for (const o of db.orders) {
     if (o.status !== 'PENDING' && o.status !== 'ACTIVE') continue
     const station = byCode.get(o.station)

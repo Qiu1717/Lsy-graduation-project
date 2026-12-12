@@ -18,6 +18,15 @@ interface Store {
     }
     @Select("SELECT password_hash FROM app_account WHERE code=#{code}") String hash(String code);
     @Select(ACCOUNTS + "ORDER BY a.code") List<Account> accounts();
+    @Select("""
+        SELECT code,name FROM app_account WHERE code=#{operator} OR code IN (
+          SELECT e.actor FROM fixture_event e
+          LEFT JOIN fixture_event_owner o ON o.event_id=e.id
+          LEFT JOIN work_order w ON w.code=e.order_code
+          WHERE COALESCE(o.operator,w.operator)=#{operator} AND e.from_state != 'MAINTENANCE'
+        ) ORDER BY code
+        """)
+    List<Named> visibleNames(String operator);
     @Insert("INSERT INTO app_account VALUES (#{code},#{name},#{role},#{hash})") void addAccount(String code,String name,String role,String hash);
     @Update("UPDATE app_account SET name=#{name} WHERE code=#{code}") int rename(String code,String name);
     @Update("UPDATE app_account SET role=#{role} WHERE code=#{code}") int grant(String code,String role);

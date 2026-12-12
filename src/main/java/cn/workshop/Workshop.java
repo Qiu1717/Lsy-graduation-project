@@ -9,6 +9,7 @@ import static cn.workshop.Records.*;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Function;
 
 @Service
 @Transactional
@@ -25,6 +26,10 @@ class Workshop {
     static <T> T found(T value) {
         if (value == null) throw new ResponseStatusException(NOT_FOUND, "记录不存在");
         return value;
+    }
+    // MySQL 的排序规则可能忽略大小写，业务编号必须与登记值完全一致。
+    static <T> T foundByCode(String code, T value, Function<T,String> key) {
+        return found(value != null && code.equals(key.apply(value)) ? value : null);
     }
     static String id(String value) {
         check(value != null && value.matches("[A-Za-z0-9_-]{1,40}"), "编号限 1 至 40 位字母、数字、横线或下划线");
@@ -43,8 +48,7 @@ class Workshop {
     }
 
     void editStation(String code, String name, Boolean enabled) {
-        found(db.lockStation(code));
-        var current = found(db.station(code));
+        var current = found(lockStation(code));
         db.renameStation(code,label(name));
         if (enabled != null && enabled != current.enabled() && db.updateStationAvailability(code,enabled) == 0)
             db.addStationAvailability(code,enabled);
@@ -60,14 +64,14 @@ class Workshop {
     }
     void editModel(String code, String name, List<String> stations) {
         lockFitStations(stations);
-        found(db.lockModel(code));
+        foundByCode(code,db.lockModel(code),Function.identity());
         db.renameModel(code,label(name));
         db.clearModelFits(code);
         stations.forEach(s -> db.addModelFit(code,s));
     }
     void fixture(String code, String model, String location, List<String> stations, String actor) {
         lockFitStations(stations);
-        found(db.lockModel(id(model)));
+        foundByCode(model,db.lockModel(id(model)),Function.identity());
         validStations(stations, db.modelFits().stream().filter(f -> f.owner().equals(model)).map(Fit::station).toList());
         db.addFixture(id(code), model, label(location));
         stations.forEach(s -> db.addFit(code, s));
@@ -75,7 +79,7 @@ class Workshop {
     }
     record Relocation(String previousLocation, String location) {}
     void relocate(String code, Relocation input, String actor) {
-        var fixture = found(db.lockFixture(code));
+        var fixture = foundByCode(code,db.lockFixture(code),Fixture::code);
         conflict(!fixture.state().equals("BORROWED"), "夹具已借出，请先归还再修改存放位置");
         String location = label(input.location());
         if (location.equals(fixture.location())) return;
@@ -85,7 +89,7 @@ class Workshop {
     }
 
     Station lockStation(String code) {
-        return db.lockStation(code) == null ? null : db.station(code);
+        return code.equals(db.lockStation(code)) ? db.station(code) : null;
     }
 
     record Need(String model, int quantity) {}
@@ -97,7 +101,7 @@ class Workshop {
     void validateJob(String station, String operatorCode, List<Need> lines) {
         var destination = lockStation(id(station));
         check(destination != null && destination.enabled(), "请选择已启用的工位");
-        var operator = found(db.lockAccount(id(operatorCode)));
+        var operator = foundByCode(operatorCode,db.lockAccount(id(operatorCode)),Account::code);
         check(operator.enabled() && operator.role().equals("OPERATOR"), "请选择已启用的操作员");
         check(lines != null && !lines.isEmpty(), "请添加需求明细");
         var knownModels = db.models().stream().map(Named::code).toList();
@@ -118,7 +122,7 @@ class Workshop {
         conflict(db.revision(code) == revision, "工单资料已更新，请核对最新内容后再操作");
     }
     Job pendingJob(String code) {
-        var job = found(db.lockJob(code));
+        var job = foundByCode(code,db.lockJob(code),Job::code);
         conflict("PENDING".equals(job.status()), "仅可操作待分配工单，请查看最新状态");
         return job;
     }
@@ -159,14 +163,14 @@ class Workshop {
         }).toList();
     }
     void assign(String code, List<String> selected, String actor) {
-        assign(code,selected,actor,null);
+        assign(code,selected,actor,0L);
     }
     void assign(String code, List<String> selected, String actor, Long revision) {
         var job = pendingJob(code);
-        if (revision != null) checkRevision(code,revision);
+        checkRevision(code,revision);
         var station = found(lockStation(job.station()));
         conflict(station.enabled(), "目标工位已停用，请先修改工单并选择启用的工位");
-        var operator = found(db.lockAccount(job.operator()));
+        var operator = foundByCode(job.operator(),db.lockAccount(job.operator()),Account::code);
         conflict(operator.enabled() && operator.role().equals("OPERATOR"), "指定操作员已停用或角色已变更，请先修改工单并重新指定操作员");
         check(selected != null && selected.stream().noneMatch(Objects::isNull) && new HashSet<>(selected).size() == selected.size(), "请选择不重复的实物");
         var required = new HashMap<String,Integer>();
@@ -175,7 +179,7 @@ class Workshop {
         var actual = new HashMap<String,Integer>();
         var locked = new ArrayList<Fixture>();
         for (String fixture : selected.stream().sorted().toList()) {
-            var f = found(db.lockFixture(fixture));
+            var f = foundByCode(fixture,db.lockFixture(fixture),Fixture::code);
             conflict(f.state().equals("IDLE") && required.containsKey(f.model()) && db.fitsAt(f.code(), job.station()) == 1,
                 "夹具已被占用或不适配，请刷新候选清单");
             actual.merge(f.model(), 1, Integer::sum);
@@ -185,9 +189,10 @@ class Workshop {
         locked.forEach(f -> change(f, "ALLOCATED", code, actor, "确认分配", "", f.location()));
         db.jobState(code, "ACTIVE");
     }
-    void cancel(String code, String actor) {
-        var job = found(db.lockJob(code));
+    void cancel(String code, String actor, Long revision) {
+        var job = foundByCode(code,db.lockJob(code),Job::code);
         conflict(job.status().equals("ACTIVE"), "当前工单无法撤销分配");
+        checkRevision(code,revision);
         var fixtures = db.assigned(code);
         var count = db.jobLines(code).stream().mapToInt(Line::quantity).sum();
         conflict(fixtures.size() == count && fixtures.stream().allMatch(f -> f.state().equals("ALLOCATED")), "仅可在整单领用前撤销");
@@ -207,7 +212,7 @@ class Workshop {
         check(note.length() <= 160, "备注最多 160 字");
         if (action.equals("service") || action.equals("repair")) {
             requireRole(user, "MANAGER");
-            var f = found(db.lockFixture(code));
+            var f = foundByCode(code,db.lockFixture(code),Fixture::code);
             boolean service = action.equals("service");
             conflict(f.state().equals(service ? "IDLE" : "MAINTENANCE"), "当前状态无法执行该操作");
             String linked = service ? null : db.lastEventOrder(code);
@@ -217,9 +222,9 @@ class Workshop {
         }
         requireRole(user, "OPERATOR");
         check(Set.of("borrow", "return", "damaged").contains(action), "无效的业务动作");
-        var job = found(db.lockJob(id(input.orderCode())));
+        var job = foundByCode(input.orderCode(),db.lockJob(id(input.orderCode())),Job::code);
         if (!job.operator().equals(user.code())) throw new ResponseStatusException(FORBIDDEN, "只能办理本人负责的工单");
-        var f = found(db.lockFixture(code));
+        var f = foundByCode(code,db.lockFixture(code),Fixture::code);
         boolean borrow = action.equals("borrow"), damaged = action.equals("damaged");
         conflict(code != null && job.code().equals(f.orderCode()) && f.state().equals(borrow ? "ALLOCATED" : "BORROWED"), "夹具状态或关联工单已变化");
         change(f, borrow ? "BORROWED" : damaged ? "MAINTENANCE" : "IDLE", job.code(), user.code(),

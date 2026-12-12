@@ -35,6 +35,9 @@ class WebSecurity {
     }
     @Bean SecurityFilterChain access(HttpSecurity http, CredentialStore store) throws Exception {
         http.securityContext(c -> c.securityContextRepository(new NullSecurityContextRepository()))
+            .headers(c -> c.contentSecurityPolicy(p -> p.policyDirectives(
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; " +
+                "form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")))
             .requestCache(c -> c.disable()).formLogin(c -> c.disable()).httpBasic(c -> c.disable()).logout(c -> c.disable())
             .exceptionHandling(c -> c
                 .authenticationEntryPoint((req,res,e) -> error(res,401,"请先登录"))
@@ -66,6 +69,12 @@ class WebSecurity {
             if (session != null && session.getAttribute("user") instanceof String code) {
                 var state = store.status(code);
                 if (state != null && state.enabled() && Long.valueOf(state.revision()).equals(session.getAttribute("revision"))) {
+                    // 同一浏览器的另一个标签页可能已换人登录，旧表单不能以新账号提交。
+                    String expected = request.getHeader("X-Workspace-Account");
+                    if (expected != null && !code.equals(expected)) {
+                        error(response,401,"当前浏览器已切换账号，请重新登录");
+                        return;
+                    }
                     var authority = new SimpleGrantedAuthority(state.mustChange() ? "CHANGE_PASSWORD" : "WORKSPACE");
                     var context = SecurityContextHolder.createEmptyContext();
                     context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(state, null, List.of(authority)));

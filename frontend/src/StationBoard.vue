@@ -1,11 +1,18 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ChevronDown, ChevronRight } from 'lucide-vue-next'
 import { states, phases } from './ui.js'
 
 const props = defineProps({ stations: Array, compact: Boolean })
 defineEmits(['open', 'all', 'ledger'])
 const expanded = ref('')
+const detail = ref(null)
+async function toggle(code) {
+  expanded.value = expanded.value === code ? '' : code
+  await nextTick()
+  if (detail.value && detail.value.getBoundingClientRect().top > window.innerHeight - 120)
+    detail.value.scrollIntoView({ block: 'start' })
+}
 const shown = computed(() => props.compact ? props.stations.slice(0, 3) : props.stations)
 const selected = computed(() => shown.value.find(s => s.code === expanded.value))
 const issues = s => s.orders.filter(o => o.shortage).length
@@ -19,7 +26,7 @@ const issues = s => s.orders.filter(o => o.shortage).length
     </div>
     <div class="positions" v-if="shown.length">
       <button v-for="s in shown" :key="s.code" class="position" :aria-expanded="s.code === expanded"
-        @click="expanded = expanded === s.code ? '' : s.code">
+        @click="toggle(s.code)">
         <span class="position-title">
           <b class="station-code mono">{{ s.code }}</b>
           <strong>{{ s.name }}</strong>
@@ -43,7 +50,7 @@ const issues = s => s.orders.filter(o => o.shortage).length
       </button>
     </div>
     <p v-else class="empty">暂无工位</p>
-    <div v-if="selected" class="station-detail">
+    <div v-if="selected" class="station-detail" ref="detail">
       <div class="spread">
         <h3>{{ selected.code }} · {{ selected.name }}</h3>
         <button class="link" @click="$emit('ledger', selected.code)">查看台账<ChevronRight :size="16" /></button>

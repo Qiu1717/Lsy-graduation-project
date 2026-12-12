@@ -677,9 +677,19 @@ input[type='checkbox'] {
   color: #fff;
 }
 .sidebar nav button.active {
-  background: #254d9c;
+  background: #213e72;
+  position: relative;
   color: white;
   font-weight: 500;
+}
+.sidebar nav button.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  height: 20px;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: #89b7ff;
 }
 .pending-count {
   margin-left: auto;
@@ -767,8 +777,40 @@ input[type='checkbox'] {
   color: var(--muted);
   font-weight: 500;
 }
-.date {
+.find-trigger,
+.refresh {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 8px;
+  min-height: 36px;
+  min-width: 36px;
+  font-size: 13px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.find-trigger {
   margin-left: auto;
+  padding: 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.find-trigger kbd {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font: 12px var(--mono);
+}
+.find-trigger:hover, .refresh:hover { background: var(--tint); color: var(--accent-dark) }
+.sync-error { margin-bottom: 16px }
+.sync-error button { display: inline-flex; margin-left: 8px }
+@media (max-width: 976px) {
+  .find-trigger { padding: 0 }
+  .find-trigger span, .find-trigger kbd { display: none }
 }
 .mobile-toggle,
 .scrim {
@@ -933,6 +975,17 @@ input[type='checkbox'] {
 }
 .table-scroll {
   overflow-x: auto;
+}
+@media (min-width: 721px) {
+  .registry .table-scroll {
+    max-height: max(360px, 64dvh);
+  }
+  .registry thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    box-shadow: 0 1px var(--line);
+  }
 }
 table {
   border-collapse: collapse;
@@ -1120,6 +1173,13 @@ tr:focus-within td {
 .tasks {
   margin-bottom: 20px;
 }
+@media (min-width: 721px) {
+  .tasks .work-row {
+    display: grid;
+    grid-template-columns: auto minmax(60px, .6fr) minmax(0, 1.3fr) minmax(0, 1fr) auto;
+    padding-block: 16px;
+  }
+}
 .work-row {
   display: flex;
   align-items: center;
@@ -1136,6 +1196,18 @@ tr:focus-within td {
 .work-row + .work-row {
   border-top: 1px solid var(--line);
 }
+.role-row {
+  width: 100%;
+  border: 0;
+  background: var(--paper);
+  text-align: left;
+  outline-offset: -3px;
+}
+.role-row:hover { background: var(--surface) }
+.role-row > span:first-child { width: 5em }
+.role-row svg { color: var(--muted) }
+.role-bar { flex: 1; background: var(--surface); border-radius: 4px; overflow: hidden }
+.role-bar i { display: block; background: var(--BORROWED); height: 8px }
 @media (max-width: 720px) {
   .tasks .work-row {
     display: grid;
@@ -1329,6 +1401,15 @@ time,
 }
 .catalog-search {
   grid-column: 1 / -1;
+}
+.catalog .stations {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+.actor, .activity-list .code-link, .registry .code-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 .accounts .account-actions {
   gap: 12px;
@@ -1724,8 +1805,11 @@ fieldset legend {
   .bar {
     padding: 8px 16px;
     min-height: 56px;
-    gap: 12px;
+    gap: 8px;
   }
+  .bar .find-trigger, .bar .refresh { width: 44px; height: 44px }
+  .bar .mobile-toggle { flex: none }
+  .bar .system-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   .system-title {
     padding-left: 0;
     border-left: 0;
@@ -2049,6 +2133,7 @@ fieldset legend {
   }
 }
 @media (max-width: 374px) {
+  .system-title span { display: none }
   .queue :is(table, tbody) {
     display: block;
   }

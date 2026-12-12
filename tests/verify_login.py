@@ -46,6 +46,9 @@ def check(base, initial):
 
     admin, worker = Client(base), Client(base)
     admin.login("admin",permanent["admin"])
+    original_name = admin.request("/me")["name"]
+    admin.request("/profile", {"name":"旧标签页"}, 401, account="operator")
+    assert admin.request("/me", account="admin")["name"] == original_name
     worker.login("operator",permanent["operator"])
     worker.request("/accounts/manager/password", {"password":secrets.token_urlsafe(24)}, 403)
     reset = secrets.token_urlsafe(24)

@@ -157,6 +157,7 @@ class Api {
         return OK;
     }
 
+    @Transactional(isolation=Isolation.REPEATABLE_READ, readOnly=true)
     @GetMapping("/workspace") Map<String,Object> workspace(HttpSession session) {
         var u = user(session);
         var result = new LinkedHashMap<String,Object>();
@@ -164,7 +165,7 @@ class Api {
         result.put("user",u); result.put("fixtures",db.fixtures(operator)); result.put("stations",db.stations());
         result.put("models",db.models()); result.put("modelFits",db.modelFits()); result.put("fits",db.fits());
         result.put("orders",db.jobs(operator)); result.put("lines",db.lines(operator)); result.put("recent",db.events(null,null,operator,true));
-        result.put("accounts",db.accounts());
+        result.put("accounts",operator == null ? db.accounts() : db.visibleNames(operator));
         if ("ADMIN".equals(u.role())) result.put("accountChanges",db.recentAccountChanges());
         return result;
     }
@@ -212,6 +213,7 @@ class Api {
     @PostMapping("/fixtures/{code}/location") Map<?,?> relocate(@PathVariable String code,@RequestBody Workshop.Relocation input,HttpSession s) {
         work.relocate(code,input,role(s,"MANAGER").code()); return OK;
     }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
     @PostMapping("/fixtures/{code}/actions") Map<?,?> action(@PathVariable String code,@RequestBody Workshop.Action input,HttpSession s) {
         work.action(code,input,user(s)); return OK;
     }
@@ -243,8 +245,9 @@ class Api {
     @PostMapping("/orders/{code}/assign") Map<?,?> assign(@PathVariable String code,@RequestBody Assignment input,HttpSession s) {
         work.assign(code,input.fixtures(),role(s,"MANAGER").code(),input.revision()); return OK;
     }
-    @PostMapping("/orders/{code}/cancel") Map<?,?> cancel(@PathVariable String code,HttpSession s) {
-        work.cancel(code,role(s,"MANAGER").code()); return OK;
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    @PostMapping("/orders/{code}/cancel") Map<?,?> cancel(@PathVariable String code,@RequestBody Version input,HttpSession s) {
+        work.cancel(code,role(s,"MANAGER").code(),input.revision()); return OK;
     }
 }
 

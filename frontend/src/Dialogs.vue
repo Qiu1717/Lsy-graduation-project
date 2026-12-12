@@ -57,6 +57,7 @@ const titles = {
   job: '工单详情',
 }
 const managers = computed(() => p.db.user.role === 'MANAGER')
+const affectedOrders = computed(() => p.db.orders.filter(o => o.station === p.item?.code && o.status === 'PENDING'))
 const job = computed(() => plan.value?.job || p.db.orders.find((i) => i.code === p.item?.code))
 const fixture = computed(() => p.db.fixtures.find((i) => i.code === p.item?.code))
 const fixtureJob = computed(() => p.db.orders.find((o) => o.code === fixture.value?.orderCode))
@@ -176,7 +177,7 @@ onMounted(async () => {
   }
 })
 function dismiss() {
-  box.value.close()
+  box.value?.close()
   emit('close')
 }
 function close() {
@@ -191,14 +192,16 @@ async function showJob(view, clearError = true) {
   }
   jobView.value = view
   await nextTick()
-  title.value.focus()
+  title.value?.focus()
 }
 async function submit(path, body, message, stay = false) {
   if (saving.value) return
   saving.value = true
   error.value = ''
+  let saved = false
   try {
     await api(path, body)
+    saved = true
     await p.refresh()
     if (stay) {
       await details()
@@ -207,6 +210,11 @@ async function submit(path, body, message, stay = false) {
     emit('notice', message)
     return true
   } catch (e) {
+    if (saved) {
+      dismiss()
+      emit('notice', message + '，但数据刷新失败，请刷新核对，勿重复提交。', true)
+      return
+    }
     error.value = e.message
     if (e.status === 409) {
       try {
@@ -395,7 +403,7 @@ function fit(code) {
             <button
               class="secondary"
               :disabled="saving"
-              @click="submit('/orders/' + job.code + '/cancel', {}, '已撤销整单分配', true)"
+              @click="submit('/orders/' + job.code + '/cancel', { revision }, '已撤销整单分配', true)"
             >
               撤销分配
             </button>
@@ -597,7 +605,12 @@ function fit(code) {
             <option :value="false">已停用</option>
           </select>
         </label>
-        <p v-if="kind === 'editStation' && !form.enabled" class="help">停用后，待分配工单需改选工位或等待恢复。已分配工单可继续领用和归还。</p>
+        <p v-if="kind === 'editStation' && !form.enabled" class="help">
+          <span v-if="affectedOrders.length" class="warning">
+            {{ affectedOrders.length }} 张待分配工单需改选工位或等待恢复（{{ affectedOrders.slice(0, 4).map(o => o.code).join('、') }}{{ affectedOrders.length > 4 ? '等' : '' }}）。
+          </span>
+          已分配工单可继续领用和归还。
+        </p>
         <p v-if="kind === 'reset'" class="help">
           为 {{ item.name }}（{{ item.code }}）设置新临时口令。此账号将退出所有会话，下次登录需要改密。
         </p>
@@ -648,7 +661,7 @@ function fit(code) {
               >负责操作员<select v-model="form.operator" required>
                 <option disabled value="">请选择操作员</option>
                 <option v-for="a in operators" :key="a.code" :value="a.code">
-                  {{ a.name }}
+                  {{ a.name }} · {{ a.code }}
                 </option>
               </select></label
             >

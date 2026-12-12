@@ -5,7 +5,7 @@ import {
   ShieldCheck, UserRound, Wrench,
 } from 'lucide-vue-next'
 import Workspace from './Workspace.vue'
-import { api, roles } from './ui.js'
+import { api, roles, setAccount } from './ui.js'
 
 const data = ref(null),
   identity = ref(null),
@@ -44,15 +44,30 @@ function chooseAccount(code) {
   passwordInput.value?.focus()
 }
 function ended() {
+  setAccount('')
   data.value = null
   identity.value = null
   editing.value = false
   clearSecrets()
 }
+function expired() {
+  if (!identity.value) return
+  ended()
+  notice.value = ''
+  error.value = '登录已过期或账号状态已变更，请重新登录。'
+}
 async function refresh() {
-  data.value = await api('/workspace')
+  const user = identity.value
+  const next = await api('/workspace')
+  if (user !== identity.value) return
+  if (next.user.code !== user.code || next.user.role !== user.role) {
+    expired()
+    throw new Error('当前浏览器已切换账号，请重新登录。')
+  }
+  data.value = next
 }
 async function resume(user) {
+  setAccount(user.code)
   identity.value = user
   username.value = user.code
   if (user.mustChange) {
@@ -144,19 +159,19 @@ function restoredPage(event) {
   }
 }
 onMounted(() => {
-  window.addEventListener('session-ended', ended)
+  window.addEventListener('session-ended', expired)
   window.addEventListener('pageshow', restoredPage)
   restore()
   loadLoginOptions()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('session-ended', ended)
+  window.removeEventListener('session-ended', expired)
   window.removeEventListener('pageshow', restoredPage)
 })
 </script>
 <template>
   <p v-if="data && !editing && error" class="error" role="alert">{{ error }}</p>
-  <Workspace v-if="data && !editing" :db="data" :refresh="refresh" @logout="logout" @password="edit" />
+  <Workspace v-if="data && !editing" :key="data.user.code" :db="data" :refresh="refresh" @logout="logout" @password="edit" />
   <main v-else class="login-layout">
     <section class="login-scene" aria-labelledby="system-name">
       <div class="brand"><i class="brand-mark" aria-hidden="true"></i><strong>工装台</strong></div>
@@ -177,7 +192,7 @@ onBeforeUnmount(() => {
           {{ editing ? (identity?.mustChange ? '设置个人密码' : '修改密码') : '登录工作台' }}
         </h1>
         <p v-if="editing" id="password-help">
-          {{ identity?.mustChange ? '首次登录需更换临时口令。' : '' }}新密码至少 15 个字符。
+          {{ identity?.mustChange ? '首次登录需更换临时口令。' : '' }}新密码至少 15 个字符，UTF-8 编码后最多 72 字节。
         </p>
         <p v-else>请使用您的车间账号登录</p>
       </header>

@@ -11,8 +11,10 @@ class Client:
         self.cookies = CookieJar()
         self.http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cookies))
 
-    def request(self, path, data=None, expected=200, csrf=True):
+    def request(self, path, data=None, expected=200, csrf=True, account=None):
         headers = {"Content-Type": "application/json"}
+        if account is not None:
+            headers["X-Workspace-Account"] = account
         if data is not None and csrf:
             headers["X-CSRF-TOKEN"] = self.request("/csrf")["token"]
         body = json.dumps(data).encode() if data is not None else None

@@ -19,21 +19,35 @@ export function duration(seconds) {
 export function nameOf(list, code) {
   return list.find((x) => x.code === code)?.name || code
 }
+let activeAccount = ''
+export function setAccount(code) {
+  activeAccount = code
+}
 export async function api(path, body) {
+  const account = activeAccount
   const token = body === undefined ? null : (await api('/csrf')).token
-  const response = await fetch(
-    '/api' + path,
-    body === undefined
-      ? {}
-      : {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token },
-          body: JSON.stringify(body),
-        },
-  )
-  const result = await response.json().catch(() => ({}))
+  let response, result
+  try {
+    response = await fetch('/api' + path, {
+      signal: AbortSignal.timeout(30000),
+      headers: {
+        ...(account && { 'X-Workspace-Account': account }),
+        ...(token && { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': token }),
+      },
+      ...(body === undefined ? {} : {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    })
+    result = await response.json()
+  } catch {
+    if (!response || response.ok) {
+      throw new Error(body === undefined ? '无法读取数据，请检查网络后重试。' : '未收到操作结果，请刷新核对后再试。')
+    }
+    result = {}
+  }
   if (!response.ok) {
-    if (response.status === 401 && path !== '/login' && path !== '/password')
+    if (response.status === 401 && path !== '/login' && path !== '/password' && account === activeAccount)
       window.dispatchEvent(new Event('session-ended'))
     const error = new Error(
       response.status === 429 ? '登录请求过于频繁，请稍后重试' : result.message || '请求失败，请刷新后重试',

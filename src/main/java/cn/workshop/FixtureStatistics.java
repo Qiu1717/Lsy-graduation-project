@@ -47,8 +47,8 @@ class FixtureStatistics {
         }
 
         void finish(List<Rank> utilization, List<Rank> repairs) {
-            if (lifetime.toMillis() > 0)
-                rank(utilization,code,model,100.0 * borrowed.toMillis() / lifetime.toMillis());
+            if (!lifetime.isZero())
+                rank(utilization,code,model,100.0 * borrowed.toNanos() / lifetime.toNanos());
             rank(repairs,code,model,services);
         }
     }

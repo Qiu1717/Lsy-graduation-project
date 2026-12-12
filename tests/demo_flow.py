@@ -1,9 +1,9 @@
 """Run against a fresh, isolated demo database. This script creates and changes sample data."""
 import concurrent.futures
-from datetime import datetime
 import os
 import secrets
 from session_client import Client
+from fixture_statistics import check_statistics, nanos
 
 BASE = os.environ["DEMO_TEST_URL"]
 
@@ -39,8 +39,13 @@ def match(code):
     return get("/orders/" + code + "/match")[0]
 
 
-def assign(client, code, status=200):
-    return request(client, "/orders/" + code + "/assign", {"fixtures": ["F-01"]}, status)
+def current_revision(path):
+    changes = get(path + "/plan")["changes"]
+    return changes[0]["id"] if changes else 0
+
+
+def assign(client, code, status=200, revision=0):
+    return request(client, "/orders/" + code + "/assign", {"fixtures": ["F-01"], "revision": revision}, status)
 
 
 assert [f["code"] for f in match("WO-001")["candidates"]] == ["F-01"]
@@ -54,6 +59,9 @@ assert not request(admin, "/orders/WO-001/plan")["review"]
 new_job("TEST-SHORT", 2)
 assert match("TEST-SHORT")["shortage"] == 1
 assign(manager, "TEST-SHORT", 409)
+# MySQL 默认排序规则忽略大小写，同一实物不能以两个拼写凑足数量。
+request(manager, "/orders/TEST-SHORT/assign", {"fixtures": ["F-01", "f-01"], "revision": 0}, 404)
+assert get("/orders/TEST-SHORT/history") == []
 assert get("/orders/WO-001/match")[0]["candidates"][0]["code"] == "F-01"
 new_job("TEST-RACE", 1)
 manager2 = login("manager")
@@ -74,11 +82,11 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
 assert len(winners) == 1
 busy = next(f for f in get("/orders/TEST-SHORT/plan")["review"] if f["code"] == "F-01")
 assert busy["orderCode"] == winners[0] and busy["state"] == "ALLOCATED" and busy["idleSince"] is None
-post("/orders/" + winners[0] + "/cancel", {})
+post("/orders/" + winners[0] + "/cancel", {"revision": 0})
 cancelled = get("/orders/" + winners[0] + "/history")
 assert [e["actionName"] for e in cancelled] == ["撤销分配", "确认分配"]
 before = get("/orders/WO-001/history")
-assign(manager, "WO-001")
+assign(manager, "WO-001", revision=current_revision("/orders/WO-001"))
 request(other, "/fixtures/F-01/actions", {"action": "borrow", "orderCode": "WO-001"}, 403)
 for action in ("borrow", "damaged"):
     request(operator, "/fixtures/F-01/actions", {"action": action, "orderCode": "WO-001",
@@ -100,20 +108,20 @@ assert all(i["seconds"] >= 0 for i in history["idle"])
 assert history["usage"]["currentIdleSeconds"] == history["idle"][0]["seconds"]
 assert [a["status"] for a in history["allocations"]] == ["RETURNED", "REVOKED"]
 assert history["allocations"][0]["borrowed"]["actor"] == "operator"
-measured_at = datetime.fromisoformat(history["usage"]["measuredAt"])
+measured_at = nanos(history["usage"]["measuredAt"])
 events_by_time = list(reversed(history["events"]))
-completed_at = [datetime.fromisoformat(e["happened"]) for e in events_by_time[1:]] + [measured_at]
+completed_at = [nanos(e["happened"]) for e in events_by_time[1:]] + [measured_at]
 for state, field in (("IDLE", "idleSeconds"), ("ALLOCATED", "allocatedSeconds"),
                      ("BORROWED", "borrowedSeconds"), ("MAINTENANCE", "maintenanceSeconds")):
-    seconds = sum((end - datetime.fromisoformat(e["happened"])).total_seconds()
+    elapsed_ns = sum(end - nanos(e["happened"])
                   for e, end in zip(events_by_time, completed_at) if e["toState"] == state)
-    assert history["usage"][field] == int(seconds)
+    assert history["usage"][field] == elapsed_ns // 10**9
 assert next(o for o in get("/workspace")["orders"] if o["code"] == "WO-001")["status"] == "DONE"
 closed = history["maintenance"][0]
 assert closed["started"] == opened["started"] and closed["started"]["actor"] == "operator"
 assert (closed["finished"]["actor"], closed["finished"]["note"]) == ("manager", "更换定位销")
-elapsed = datetime.fromisoformat(closed["finished"]["happened"]) - datetime.fromisoformat(closed["started"]["happened"])
-assert closed["seconds"] == int(elapsed.total_seconds())
+elapsed = nanos(closed["finished"]["happened"]) - nanos(closed["started"]["happened"])
+assert closed["seconds"] == elapsed // 10**9
 full = get("/orders/WO-001/history")
 assert full[4:] == before
 assert [e["actionName"] for e in full[:4]] == ["维修完成", "损坏归还送修", "登记领用", "确认分配"]
@@ -130,6 +138,8 @@ post("/orders", {"code": "TEST-REUSE", "station": "A", "operator": "second",
                  "lines": [{"model": "M", "quantity": 1}]})
 assign(manager, "TEST-REUSE")
 other_workspace = request(other, "/workspace")
+assert "admin" not in {a["code"] for a in other_workspace["accounts"]}
+assert all(set(a) == {"code", "name"} for a in other_workspace["accounts"])
 assert {o["code"] for o in other_workspace["orders"]} == {"TEST-REUSE"}
 assert {l["orderCode"] for l in other_workspace["lines"]} == {"TEST-REUSE"}
 assert next(f for f in other_workspace["fixtures"] if f["code"] == "F-04")["orderCode"] is None
@@ -162,12 +172,13 @@ assert request(other, "/orders/TEST-REUSE/history") == reused
 # 两件实物分批归还时，工单同时展示已归还和仍占用的记录。
 post("/orders", {"code": "TEST-MULTI", "station": "B", "operator": "operator",
                  "lines": [{"model": "M", "quantity": 1}, {"model": "J", "quantity": 1}]})
-post("/orders/TEST-MULTI/assign", {"fixtures": ["F-03", "F-05"]})
+post("/orders/TEST-MULTI/assign", {"fixtures": ["F-03", "F-05"], "revision": 0})
 for action in ("borrow", "return"):
     request(operator, "/fixtures/F-03/actions", {"action": action, "orderCode": "TEST-MULTI"})
 snapshot = get("/workspace")
 assert next(o for o in snapshot["orders"] if o["code"] == "TEST-MULTI")["status"] == "ACTIVE"
 assert [f["code"] for f in snapshot["fixtures"] if f["orderCode"] == "TEST-MULTI"] == ["F-05"]
+request(manager, "/orders/TEST-MULTI/cancel", {"revision": 0}, 409)
 ongoing = request(operator, "/fixtures/F-05/history")
 assert ongoing["usage"] is None
 assert ongoing["allocations"][0]["status"] == "ACTIVE"
@@ -189,6 +200,8 @@ for reader in (operator, admin):
 request(manager, path + "/edit", {**edit, "lines": edit["lines"] * 2}, 400)
 request(manager, path + "/edit", {**edit, "lines": [{"model": "T", "quantity": 1.5}]}, 400)
 request(manager, path + "/edit", {**edit, "operator": "admin"}, 400)
+request(manager, path + "/edit", {**edit, "operator": "SECOND"}, 404)
+request(manager, path + "/edit", {**edit, "station": "c"}, 400)
 assert get(path + "/plan") == initial_plan
 
 # 两名管理员从同一版发起编辑，只允许一个提交成功。
@@ -209,14 +222,19 @@ assert plan["lines"] == [{"orderCode": "TEST-EDIT", "model": "T", "quantity": 1}
 assert {f["code"] for f in plan["matches"][0]["candidates"]} == {"F-07", "F-08"}
 request(manager, path + "/void", {"revision": 0}, 409)
 request(manager, path + "/assign", {"fixtures": ["F-07"], "revision": 0}, 409)
+request(manager, path + "/assign", {"fixtures": ["F-07"]}, 400)
+request(manager, path.lower() + "/assign", {"fixtures": ["F-07"], "revision": revision}, 404)
 post(path + "/assign", {"fixtures": ["F-07"], "revision": revision})
 request(manager, path + "/edit", {**edit, "revision": revision}, 409)
 request(manager, path + "/void", {"revision": revision}, 409)
 grant_manager = {"role": "MANAGER", "currentPassword": os.environ["DEMO_TEST_ADMIN_PASSWORD"]}
 request(admin, "/accounts/second/role", grant_manager, 409)
-post(path + "/cancel", {})
+request(manager, path + "/cancel", {}, 400)
+post(path + "/cancel", {"revision": revision})
 request(manager, path + "/void", {"revision": revision}, 409)
+previous_round = revision
 revision = get(path + "/plan")["changes"][0]["id"]
+assert revision > previous_round
 old_events = request(other, path + "/history")
 assert [e["actionName"] for e in old_events] == ["撤销分配", "确认分配"]
 
@@ -227,7 +245,9 @@ assert request(other, "/fixtures/F-07/history")["events"] == old_events
 assert request(other, "/fixtures/F-07/history")["allocations"][0]["status"] == "REVOKED"
 revision = get(path + "/plan")["changes"][0]["id"]
 post(path + "/assign", {"fixtures": ["F-07"], "revision": revision})
-post(path + "/cancel", {})
+request(manager2, path + "/cancel", {"revision": previous_round}, 409)
+assert get(path + "/plan")["job"]["status"] == "ACTIVE"
+post(path + "/cancel", {"revision": revision})
 assert request(other, "/fixtures/F-07/history")["events"] == old_events
 assert len(request(operator, path + "/history")) == 2 and len(get(path + "/history")) == 4
 assert request(admin, path + "/plan")["matches"] == []
@@ -278,11 +298,12 @@ availability("shift", False)
 assert not next(a for a in get("/workspace")["accounts"] if a["code"] == "shift")["enabled"]
 assert "已停用" in Client(BASE).login("shift", shift_initial, 403)["message"]
 request(manager, "/orders", {**shift_job, "code": "TEST-DISABLED"}, 400)
-request(manager, "/orders/TEST-SHIFT/assign", {"fixtures": ["F-08"]}, 409)
+request(manager, "/orders/TEST-SHIFT/assign", {"fixtures": ["F-08"], "revision": 0}, 409)
 assert get("/orders/TEST-SHIFT/plan")["job"]["status"] == "PENDING"
 post("/orders/TEST-SHIFT/edit", {**shift_job, "operator": "operator", "revision": 0})
-post("/orders/TEST-SHIFT/assign", {"fixtures": ["F-08"]})
-post("/orders/TEST-SHIFT/cancel", {})
+shift_revision = current_revision("/orders/TEST-SHIFT")
+post("/orders/TEST-SHIFT/assign", {"fixtures": ["F-08"], "revision": shift_revision})
+post("/orders/TEST-SHIFT/cancel", {"revision": shift_revision})
 availability("shift", True)
 request(shift, "/me", expected=401)
 assert shift.login("shift", shift_initial)["mustChange"]
@@ -304,7 +325,7 @@ def attempt(operation):
 
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     stopped, assigned = pool.map(attempt, (lambda: availability("shift", False),
-        lambda: post("/orders/TEST-PAUSE/assign", {"fixtures": ["F-08"]})))
+        lambda: post("/orders/TEST-PAUSE/assign", {"fixtures": ["F-08"], "revision": 0})))
 assert sorted((stopped, assigned)) == [200, 409]
 snapshot = get("/workspace")
 assert next(a for a in snapshot["accounts"] if a["code"] == "shift")["enabled"] == (assigned == 200)
@@ -312,7 +333,7 @@ assert (next(f for f in snapshot["fixtures"] if f["code"] == "F-08")["orderCode"
 if stopped == 200:
     availability("shift", True)
     shift.login("shift", shift_password)
-    post("/orders/TEST-PAUSE/assign", {"fixtures": ["F-08"]})
+    post("/orders/TEST-PAUSE/assign", {"fixtures": ["F-08"], "revision": 0})
 for action in ("borrow", "return"):
     assert "TEST-PAUSE" in availability("shift", False, 409)["message"]
     request(shift, "/fixtures/F-08/actions", {"action": action, "orderCode": "TEST-PAUSE"})
@@ -377,10 +398,12 @@ assert candidate["code"] == "K-01" and candidate["location"] == "架 2" and cand
 
 station_edit = {"name": "总装一线", "enabled": False}
 request(operator, "/stations/X", station_edit, 403)
+request(manager, "/stations/x", station_edit, 404)
+assert get(work + "/match")[0]["candidates"] == [candidate]
 post("/stations/X", station_edit)
 assert get(work + "/match")[0]["shortage"] == 1
 request(manager, "/orders", {"code": "TEST-DISABLED-STATION", **details}, 400)
-request(manager, work + "/assign", {"fixtures": ["K-01"]}, 409)
+request(manager, work + "/assign", {"fixtures": ["K-01"], "revision": 0}, 409)
 assert get(work + "/plan")["job"]["status"] == "PENDING"
 post("/stations/X", {"name": "总装一线"})
 assert not next(s for s in get("/workspace")["stations"] if s["code"] == "X")["enabled"]
@@ -389,13 +412,15 @@ post("/stations/X", {**station_edit, "enabled": True})
 model_edit = {"name": "装配压紧钳", "stations": ["Y"]}
 request(operator, "/models/K", model_edit, 403)
 request(manager, "/models/K", {**model_edit, "stations": ["Y", "Y"]}, 400)
+request(manager, "/models/k", model_edit, 404)
+assert get(work + "/match")[0]["candidates"] == [candidate]
 post("/models/K", model_edit)
 assert get(work + "/match")[0]["candidates"] == []
 assert get(work + "/plan")["fits"] == [{"owner": "K-01", "station": "Y"}]
-request(manager, work + "/assign", {"fixtures": ["K-01"]}, 409)
+request(manager, work + "/assign", {"fixtures": ["K-01"], "revision": 0}, 409)
 assert {f["station"] for f in get("/workspace")["fits"] if f["owner"] == "K-01"} == {"Y"}
 post(work + "/edit", {**details, "station": "Y", "revision": 0})
-post(work + "/assign", {"fixtures": ["K-01"]})
+post(work + "/assign", {"fixtures": ["K-01"], "revision": current_revision(work)})
 post("/stations/Y", {"name": "总装二线", "enabled": False})
 post("/models/K", {**model_edit, "stations": ["X"]})
 request(operator, "/fixtures/K-01/actions", {"action": "borrow", "orderCode": "TEST-CATALOG"})
@@ -507,3 +532,4 @@ occupied_stats = get(report + "?state=BORROWED")["total"]
 assert occupied_stats["fixtures"] == whole["counts"]["BORROWED"]
 assert occupied_stats["idleFixtures"] == occupied_stats["currentIdleSeconds"] == 0
 print("通过：按型号、工位、状态及闲置天数汇总、空结果和统计权限")
+check_statistics(manager)

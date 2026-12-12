@@ -1,11 +1,12 @@
-﻿param([switch]$Show)
+﻿param([switch]$Show, [switch]$Empty)
 $ErrorActionPreference = 'Stop'
 # 使用当前 PowerShell 自带的模块。
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 Set-Location -LiteralPath $PSScriptRoot
-$dir = Join-Path $PSScriptRoot '.demo'
+$folderName = if ($Empty) { '.workshop' } else { '.demo' }
+$dir = Join-Path $PSScriptRoot $folderName
 $vault = Join-Path $dir 'initial-logins.xml'
-$accounts = 'admin','manager','operator'
+$accounts = if ($Empty) { @('admin') } else { @('admin','manager','operator') }
 
 function Find-JavaRuntime {
     $jdkDirectory = Join-Path $env:USERPROFILE '.jdks'
@@ -79,7 +80,7 @@ if (-not (Test-Path -LiteralPath $vault)) {
 
 $records = @(Import-Clixml -LiteralPath $vault)
 if ($Show) {
-    $account = Read-Host '请输入要查看的账号（admin、manager 或 operator）'
+    $account = if ($Empty) { 'admin' } else { Read-Host '请输入要查看的账号（admin、manager 或 operator）' }
     $record = $records | Where-Object UserName -CEQ $account
     if (-not $record) { throw '账号不存在。' }
     Write-Host ('初始口令：' + $record.GetNetworkCredential().Password)
@@ -92,7 +93,14 @@ foreach ($record in $records) {
     [Environment]::SetEnvironmentVariable('FIXTURE_INITIAL_' + $record.UserName.ToUpperInvariant(), $record.GetNetworkCredential().Password, 'Process')
 }
 try {
-    & $javaExecutable -jar 'target/fixture-demo-0.1.0.jar' '--fixture.login.demo.shortcuts=true'
+    $mode = if ($Empty) { 'empty' } else { 'demo' }
+    $port = if ($Empty) { 18762 } else { 18761 }
+    $shortcuts = if ($Empty) { 'false' } else { 'true' }
+    $cookie = if ($Empty) { 'WORKSHOP_TRIAL' } else { 'JSESSIONID' }
+    & $javaExecutable -jar 'target/fixture-demo-0.1.0.jar' '--spring.profiles.active=default' `
+        '--server.address=127.0.0.1' "--server.port=$port" "--fixture.bootstrap.mode=$mode" `
+        "--spring.datasource.url=jdbc:h2:file:./$folderName/fixtures;MODE=MySQL;DATABASE_TO_LOWER=TRUE" `
+        "--fixture.login.demo.shortcuts=$shortcuts" "--server.servlet.session.cookie.name=$cookie"
     exit $LASTEXITCODE
 } finally {
     foreach ($account in $accounts) {

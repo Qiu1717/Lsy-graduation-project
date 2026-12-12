@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, ref } from 'vue'
 import { api, duration, stamp, states } from './ui.js'
 
 defineProps({ models: Array, stations: Array })
@@ -40,7 +40,7 @@ const comparison = computed(() => result.value.models.map(({ model, name, summar
 }))
 
 async function search() {
-  if (loading.value) return
+  if (loading.value) return false
   error.value = ''
   loading.value = true
   try {
@@ -50,6 +50,7 @@ async function search() {
   } catch (e) {
     error.value = e.message
     result.value = null
+    return false
   } finally {
     loading.value = false
   }
@@ -60,7 +61,7 @@ function clear() {
   search()
 }
 
-onMounted(search)
+onActivated(search)
 defineExpose({ search })
 </script>
 
