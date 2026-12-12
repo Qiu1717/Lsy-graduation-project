@@ -12,6 +12,8 @@ import {
   LogOut,
   MapPin,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   UsersRound,
@@ -19,7 +21,9 @@ import {
 } from 'lucide-vue-next'
 import Dialogs from './Dialogs.vue'
 import FixtureStatistics from './FixtureStatistics.vue'
-import { api, roles, states, phases, nameOf, stamp, duration } from './ui.js'
+import StationBoard from './StationBoard.vue'
+import { operatorTasks, stationOverview } from './workbench.js'
+import { api, roles, states, phases, nameOf, stamp, duration, accountActions } from './ui.js'
 const props = defineProps({ db: Object, refresh: Function })
 defineEmits(['logout', 'password'])
 const page = ref('工作台'),
@@ -29,6 +33,7 @@ const page = ref('工作台'),
   dialog = ref(null),
   toast = ref('')
 const sidebar = ref(null), mobileToggle = ref(null), pageTitle = ref(null)
+const collapsed = ref(false)
 const mobileWidth = window.matchMedia('(max-width: 720px)')
 let timer
 function inform(msg) {
@@ -38,16 +43,20 @@ function inform(msg) {
 }
 const manager = computed(() => props.db.user.role === 'MANAGER'),
   admin = computed(() => props.db.user.role === 'ADMIN')
+const overview = computed(() => stationOverview(props.db))
+const tasks = computed(() => operatorTasks(props.db))
+const byRole = computed(() => Object.entries(roles).map(([key, label]) => ({
+  label, count: props.db.accounts.filter(a => a.role === key).length,
+})))
 const nav = computed(() => [
-  { name: '工作台', icon: LayoutDashboard },
+  { name: '工作台', icon: LayoutDashboard, group: '车间业务' },
   { name: '工单管理', icon: ClipboardList },
   { name: '夹具台账', icon: Layers3 },
   ...(admin.value || manager.value ? [{ name: '夹具统计', icon: ChartColumn }] : []),
-  { name: '工位与型号', icon: MapPin },
+  { name: '工位与型号', icon: MapPin, group: '基础管理' },
   ...(admin.value ? [{ name: '账号管理', icon: UsersRound }] : []),
 ])
 const hints = {
-  工作台: '查看夹具状态与待分配工单',
   工单管理: '按目标工位和型号匹配夹具，跟踪工单进度',
   夹具台账: '按实物编号查询位置、状态和流转履历',
   夹具统计: '按型号对比闲置、待领、借出和维修时长',
@@ -63,6 +72,22 @@ function share(key) {
   const total = props.db.fixtures.length
   return total ? Number(((100 * counts.value[key]) / total).toFixed(1)) : 0
 }
+const selectedState = ref('')
+const ringBackground = computed(() => {
+  const total = props.db.fixtures.length
+  if (!total) return 'var(--line)'
+  let end = 0
+  const slices = []
+  for (const [key, count] of Object.entries(counts.value)) {
+    if (!count) continue
+    const start = end
+    end += count
+    const color = selectedState.value && selectedState.value !== key ? 'var(--line)' : 'var(--' + key + ')'
+    slices.push(`${color} ${start / total * 100}% ${end / total * 100}%`)
+  }
+  return 'conic-gradient(' + slices.join(', ') + ')'
+})
+const pendingCount = computed(() => props.db.orders.filter((o) => o.status === 'PENDING').length)
 const queue = computed(() =>
   [
     ...props.db.orders.filter((o) => o.status === 'PENDING'),
@@ -86,7 +111,7 @@ const metrics = computed(() => [
   },
   {
     label: '待分配工单',
-    value: props.db.orders.filter((o) => o.status === 'PENDING').length,
+    value: pendingCount.value,
     unit: '张',
     target: '工单管理',
     key: 'PENDING',
@@ -99,7 +124,7 @@ const metrics = computed(() => [
     key: 'MAINTENANCE',
   },
 ])
-const today = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(
+const today = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(
   new Date(),
 )
 const matches = (...v) => v.join(' ').toLowerCase().includes(query.value.trim().toLowerCase())
@@ -187,8 +212,12 @@ const orders = computed(() =>
 )
 const stations = computed(() => props.db.stations.filter((s) => matches(s.code, s.name)))
 const models = computed(() => props.db.models.filter((m) => matches(m.code, m.name, fit(m.code, props.db.modelFits))))
-function open(kind, item = null) {
-  dialog.value = { kind, item }
+function open(kind, item = null, fixtureCode) {
+  dialog.value = { kind, item, fixtureCode }
+}
+function showStation(code) {
+  go('夹具台账')
+  fixtureStation.value = code
 }
 async function openNav() {
   navOpen.value = true
@@ -219,6 +248,7 @@ onBeforeUnmount(() => {
   clearTimeout(timer)
 })
 async function go(name, key = '') {
+  selectedState.value = ''
   page.value = name
   filter.value = key
   query.value = ''
@@ -253,7 +283,7 @@ watch(
 )
 </script>
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ collapsed }">
     <div v-if="navOpen" class="scrim" aria-hidden="true" @click="closeNav"></div>
     <aside
       id="work-nav"
@@ -267,38 +297,60 @@ watch(
     >
       <div class="brand">
         <i class="brand-mark" aria-hidden="true"></i>
-        <div><strong>工装台</strong><small>车间夹具管理</small></div>
+        <strong>工装台</strong>
         <button v-if="navOpen" class="nav-close" aria-label="关闭导航" @click="closeNav">
           <X :size="18" :stroke-width="1.5" aria-hidden="true" />
         </button>
       </div>
       <nav aria-label="主导航">
-        <button
-          v-for="n in nav"
-          :key="n.name"
-          :aria-current="page === n.name ? 'page' : undefined"
-          :class="{ active: page === n.name }"
-          @click="go(n.name)"
-        >
-          <component :is="n.icon" :size="18" :stroke-width="1.5" aria-hidden="true" />{{ n.name }}
-        </button>
+        <template v-for="n in nav" :key="n.name">
+          <span v-if="n.group" class="nav-group">{{ n.group }}</span>
+          <button
+            :aria-current="page === n.name ? 'page' : undefined"
+            :aria-label="n.name"
+            :title="collapsed ? n.name : undefined"
+            :class="{ active: page === n.name }"
+            @click="go(n.name)"
+          >
+            <component :is="n.icon" :size="18" :stroke-width="1.5" aria-hidden="true" />
+            <span>{{ n.name }}</span>
+            <small v-if="manager && n.name === '工单管理' && pendingCount" class="pending-count" title="待分配工单">
+              {{ pendingCount }}
+            </small>
+          </button>
+        </template>
       </nav>
       <div class="sidebar-bottom">
-        <button class="person" @click="open('profile')">
-          <span class="avatar">{{ db.user.name.slice(0, 1) }}</span
-          ><span
-            ><strong>{{ db.user.name }}</strong
-            ><small>{{ roles[db.user.role] }}</small></span
-          ><ChevronRight :size="16" :stroke-width="1.5" aria-hidden="true" />
+        <button class="person" :aria-label="db.user.name + '，' + roles[db.user.role] + '，个人资料'" title="个人资料" @click="open('profile')">
+          <span class="avatar">{{ db.user.name.slice(0, 1) }}</span>
+          <span class="person-info">
+            <strong>{{ db.user.name }}</strong>
+            <small>{{ roles[db.user.role] }}</small>
+          </span>
+          <ChevronRight :size="16" :stroke-width="1.5" aria-hidden="true" />
         </button>
         <div class="account-tools">
-          <button class="switch" @click="$emit('password')"><KeyRound :size="16" :stroke-width="1.5" />修改密码</button
-          ><button class="switch" @click="$emit('logout')"><LogOut :size="16" :stroke-width="1.5" />退出登录</button>
+          <button class="switch" aria-label="修改密码" title="修改密码" @click="$emit('password')">
+            <KeyRound :size="16" :stroke-width="1.5" /><span>修改密码</span>
+          </button>
+          <button class="switch" aria-label="退出登录" title="退出登录" @click="$emit('logout')">
+            <LogOut :size="16" :stroke-width="1.5" /><span>退出登录</span>
+          </button>
         </div>
       </div>
     </aside>
     <div class="main" :inert="navOpen">
       <header class="bar">
+        <button
+          class="rail-toggle"
+          :aria-label="collapsed ? '展开侧边栏' : '收起侧边栏'"
+          :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
+          aria-controls="work-nav"
+          :aria-expanded="!collapsed"
+          @click="collapsed = !collapsed"
+        >
+          <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" :size="18" :stroke-width="1.5" />
+        </button>
         <button
           class="mobile-toggle"
           ref="mobileToggle"
@@ -309,23 +361,57 @@ watch(
         >
           <Menu :size="18" :stroke-width="1.5" aria-hidden="true" />
         </button>
-        <div class="brand"><i class="brand-mark" aria-hidden="true"></i><strong>工装台</strong></div>
+        <span class="system-title">车间夹具配置管理系统</span>
+        <span class="date"><CalendarDays :size="16" :stroke-width="1.5" />{{ today }}</span>
       </header>
       <main class="canvas">
         <div class="page-head">
           <div>
             <h1 ref="pageTitle" tabindex="-1">{{ page === '工作台' ? '车间工作台' : page }}</h1>
-            <p>{{ hints[page] }}</p>
+            <p v-if="hints[page]">{{ hints[page] }}</p>
           </div>
           <div class="head-tools">
-            <span class="date" v-if="page === '工作台'"><CalendarDays :size="16" :stroke-width="1.5" />{{ today }}</span>
             <button v-if="(manager && newKind) || (admin && page === '账号管理')" class="primary" @click="open(newKind)">
               <Plus :size="16" :stroke-width="1.5" />{{ newLabel[newKind] }}
             </button>
           </div>
         </div>
         <template v-if="page === '工作台'">
-          <div class="metrics" role="group" aria-label="工作台指标">
+          <div v-if="admin" class="board-grid">
+            <section class="panel">
+              <div class="panel-head">
+                <h2>最近账号变更</h2>
+                <button class="link" @click="go('账号管理')">管理账号<ChevronRight :size="16" /></button>
+              </div>
+              <div v-for="entry in db.accountChanges" :key="entry.id" class="work-row">
+                <button class="code-link" @click="open('accountHistory', db.accounts.find(a => a.code === entry.accountCode))">{{ entry.accountCode }}</button>
+                <span>{{ accountActions[entry.actionName] }} · {{ nameOf(db.accounts, entry.actor) }}</span>
+                <time :datetime="entry.happened">{{ stamp(entry.happened) }}</time>
+              </div>
+              <p v-if="!db.accountChanges?.length" class="empty">暂无账号变更记录</p>
+            </section>
+            <section class="panel">
+              <div class="panel-head"><h2>角色分布</h2><span class="muted">共 {{ db.accounts.length }} 个账号</span></div>
+              <div v-for="role in byRole" :key="role.label" class="work-row">
+                <span>{{ role.label }}</span><b class="quantity">{{ role.count }} 人</b>
+              </div>
+            </section>
+          </div>
+          <section v-else-if="!manager" class="panel tasks">
+            <div class="panel-head">
+              <h2>我的领还任务</h2>
+              <button class="link" @click="go('工单管理')">我的工单<ChevronRight :size="16" /></button>
+            </div>
+            <div v-for="f in tasks" :key="f.code" class="work-row">
+              <span :class="['badge', f.state]">{{ f.state === 'ALLOCATED' ? '待领用' : '待归还' }}</span>
+              <button class="code-link" @click="open('history', f)">{{ f.code }}</button>
+              <span>{{ nameOf(db.models, f.model) }} · {{ f.order.code }}</span>
+              <span>{{ f.location }}{{ f.state === 'ALLOCATED' ? ' → 工位 ' + f.order.station : '' }}</span>
+              <button class="secondary" @click="open('job', f.order, f.code)">{{ f.state === 'ALLOCATED' ? '办理领用' : '登记归还' }}</button>
+            </div>
+            <p v-if="!tasks.length" class="empty">暂无待领或待还夹具</p>
+          </section>
+          <div v-if="manager" class="metrics" role="group" aria-label="工作台指标">
             <button
               v-for="m in metrics"
               class="metric"
@@ -337,7 +423,7 @@ watch(
               <ChevronRight class="metric-arrow" :size="16" :stroke-width="1.5" aria-hidden="true" />
             </button>
           </div>
-          <div class="board-grid">
+          <div v-if="manager" class="board-grid">
             <section class="panel queue">
               <div class="panel-head">
                 <h2>工单队列</h2>
@@ -378,22 +464,23 @@ watch(
               </div>
               <p v-if="!db.orders.length" class="empty">暂无工单</p>
             </section>
-            <section class="panel">
+            <section class="panel state-panel">
               <div class="panel-head">
                 <h2>夹具状态分布</h2>
+                <button class="link" @click="go('夹具台账')">查看台账<ChevronRight :size="16" :stroke-width="1.5" /></button>
               </div>
               <div class="distribution">
-                <div class="status-meter" aria-hidden="true">
-                  <i
-                    v-for="(_, key) in states"
-                    :key="key"
-                    v-show="counts[key]"
-                    :class="key"
-                    :style="{ flexGrow: counts[key] }"
-                  ></i>
+                <div class="status-ring" aria-hidden="true" :style="{ background: ringBackground }">
+                  <div>
+                    <strong>{{ selectedState ? counts[selectedState] : db.fixtures.length }}</strong>
+                    <span>{{ states[selectedState] || '夹具总数' }}</span>
+                  </div>
                 </div>
                 <div class="legend">
-                  <button v-for="(label, key) in states" :key="key" @click="go('夹具台账', key)">
+                  <button v-for="(label, key) in states" :key="key"
+                    @mouseenter="selectedState = key" @mouseleave="selectedState = ''"
+                    @focus="selectedState = key" @blur="selectedState = ''"
+                    @click="go('夹具台账', key)">
                     <i :class="key" aria-hidden="true"></i><span>{{ label }}</span
                     ><small>{{ share(key) }}%</small><b class="quantity">{{ counts[key] }} 件</b>
                   </button>
@@ -401,6 +488,7 @@ watch(
               </div>
             </section>
           </div>
+          <StationBoard v-if="manager" :stations="overview" compact @open="open" @ledger="showStation" @all="go('工位与型号')" />
           <section class="panel activity">
             <div class="panel-head">
               <h2>最近流转</h2>
@@ -408,7 +496,7 @@ watch(
             </div>
             <ul v-if="db.recent.length" class="activity-list">
               <li v-for="e in db.recent.slice(0, 5)" :key="e.id">
-                <span class="activity-marker" aria-hidden="true"></span>
+                <span :class="['activity-marker', e.toState]" aria-hidden="true"></span>
                 <button
                   class="code-link"
                   @click="
@@ -429,7 +517,9 @@ watch(
             <p v-else class="empty">暂无流转记录</p>
           </section>
         </template>
-        <FixtureStatistics v-if="page === '夹具统计'" :models="db.models" :stations="db.stations" />
+        <FixtureStatistics v-if="page === '夹具统计'" :models="db.models" :stations="db.stations"
+          @fixture="code => open('history', db.fixtures.find(f => f.code === code))" />
+        <StationBoard v-if="page === '工位与型号' && (manager || admin)" :stations="overview" @open="open" @ledger="showStation" />
         <section v-if="page === '夹具台账' || page === '工单管理'" class="panel registry">
           <div class="toolbar">
             <div class="tabs" role="group" aria-label="筛选状态">
@@ -680,6 +770,7 @@ watch(
       :key="dialog.kind + '-' + (dialog.item?.code || '')"
       :kind="dialog.kind"
       :item="dialog.item"
+      :fixture-code="dialog.fixtureCode"
       :db="db"
       :refresh="refresh"
       @close="dialog = null"

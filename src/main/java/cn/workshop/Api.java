@@ -165,6 +165,7 @@ class Api {
         result.put("models",db.models()); result.put("modelFits",db.modelFits()); result.put("fits",db.fits());
         result.put("orders",db.jobs(operator)); result.put("lines",db.lines(operator)); result.put("recent",db.events(null,null,operator,true));
         result.put("accounts",db.accounts());
+        if ("ADMIN".equals(u.role())) result.put("accountChanges",db.recentAccountChanges());
         return result;
     }
     @PostMapping("/stations") Map<?,?> station(@RequestBody Input input,HttpSession s) {

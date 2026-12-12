@@ -37,6 +37,9 @@ interface Store {
         WHERE account_code=#{code} ORDER BY id DESC LIMIT #{size} OFFSET #{offset}
         """)
     List<AccountChange> accountChanges(String code,int size,long offset);
+    record RecentAccountChange(long id, String accountCode, String actor, String actionName, LocalDateTime happened) {}
+    @Select("SELECT id,account_code,actor,action_name,happened FROM account_change ORDER BY id DESC LIMIT 5")
+    List<RecentAccountChange> recentAccountChanges();
     String STATIONS = """
         SELECT s.code,s.name,COALESCE(v.enabled,TRUE) AS enabled
         FROM station s LEFT JOIN station_availability v ON v.code=s.code
@@ -163,6 +166,10 @@ interface Store {
           AND COALESCE(v.enabled,TRUE)=TRUE
         ORDER BY f.code
         """) List<Fixture> candidates(String station,String model);
+    @Select("SELECT f.code,f.model,f.state,f.order_code," + IDLE_SINCE + """
+        AS idle_since FROM fixture f JOIN demand d ON d.model=f.model
+        WHERE d.order_code=#{code} ORDER BY f.code
+        """) List<MatchReview> matchReview(String code);
     @Select("<script>SELECT * FROM work_order <if test='operator != null'>WHERE operator=#{operator}</if> ORDER BY created DESC,code</script>") List<Job> jobs(String operator);
     @Select("SELECT * FROM work_order WHERE code=#{code}") Job job(String code);
     @Select("SELECT * FROM work_order WHERE code=#{code} FOR UPDATE") Job lockJob(String code);

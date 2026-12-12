@@ -19,6 +19,7 @@ public final class Records {
     public record Idle(LocalDateTime start, LocalDateTime end, long seconds) {}
     public record LocationChange(long id, String previousLocation, String location, String actor, LocalDateTime happened) {}
     public record Match(String model, int quantity, int shortage, List<Fixture> candidates) {}
+    public record MatchReview(String code, String model, String state, String orderCode, LocalDateTime idleSince) {}
     public record LedgerFixture(String code, String model, String modelName, String location, String state,
                                 String orderCode, LocalDateTime idleSince) {}
     public record StateCount(String state, long count) {}

@@ -62,6 +62,13 @@ def check(base, initial):
     limited = Client(base)
     limited.login("lock_check",probe)
     admin.request("/accounts/lock_check/role", {"role":"MANAGER","currentPassword":permanent["admin"]})
+    recent = admin.request("/workspace")["accountChanges"]
+    assert recent[0]["accountCode"] == "lock_check" and recent[0]["actionName"] == "ROLE_CHANGED"
+    assert set(recent[0]) == {"id", "accountCode", "actor", "actionName", "happened"}
+    for code in ("manager", "operator"):
+        session = Client(base)
+        session.login(code, permanent[code])
+        assert "accountChanges" not in session.request("/workspace")
     limited.request("/me",expected=401)
     for _ in range(5):
         guest.login("lock_check","invalid",401)

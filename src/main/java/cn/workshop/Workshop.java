@@ -91,7 +91,8 @@ class Workshop {
     record Need(String model, int quantity) {}
     record NewJob(String code, String station, String operator, List<Need> lines) {}
     record EditJob(String station, String operator, List<Need> lines, Long revision) {}
-    record OrderPlan(Job job, List<Line> lines, List<Match> matches, List<OrderChange> changes) {}
+    record OrderPlan(Job job, List<Line> lines, List<Match> matches, List<OrderChange> changes,
+                     List<MatchReview> review, List<Fit> fits) {}
 
     void validateJob(String station, String operatorCode, List<Need> lines) {
         var destination = lockStation(id(station));
@@ -142,7 +143,9 @@ class Workshop {
         var lines = db.jobLines(code);
         var matches = "MANAGER".equals(user.role()) && "PENDING".equals(job.status())
             ? candidates(job,lines) : List.<Match>of();
-        return new OrderPlan(job,lines,matches,db.changes(code));
+        var review = matches.isEmpty() ? List.<MatchReview>of() : db.matchReview(code);
+        var fits = review.isEmpty() ? List.<Fit>of() : db.pageFits(review.stream().map(MatchReview::code).toList());
+        return new OrderPlan(job,lines,matches,db.changes(code),review,fits);
     }
     List<Match> match(String code) {
         var job = found(db.job(code));

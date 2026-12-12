@@ -1,6 +1,9 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { Eye, EyeOff, LoaderCircle } from 'lucide-vue-next'
+import {
+  ArrowRight, ChevronDown, Eye, EyeOff, HardHat, LoaderCircle, LockKeyhole,
+  ShieldCheck, UserRound, Wrench,
+} from 'lucide-vue-next'
 import Workspace from './Workspace.vue'
 import { api, roles } from './ui.js'
 
@@ -17,6 +20,7 @@ const error = ref(''),
 const passwordVisible = ref(false)
 const passwordInput = ref(null)
 const demoAccounts = ref([])
+const roleIcons = { ADMIN: ShieldCheck, MANAGER: Wrench, OPERATOR: HardHat }
 function clearSecrets() {
   passwordVisible.value = false
   password.value = ''
@@ -154,53 +158,52 @@ onBeforeUnmount(() => {
   <p v-if="data && !editing && error" class="error" role="alert">{{ error }}</p>
   <Workspace v-if="data && !editing" :db="data" :refresh="refresh" @logout="logout" @password="edit" />
   <main v-else class="login-layout">
+    <section class="login-scene" aria-labelledby="system-name">
+      <div class="brand"><i class="brand-mark" aria-hidden="true"></i><strong>工装台</strong></div>
+      <div class="scene-title">
+        <h2 id="system-name">车间夹具<wbr />配置管理系统</h2>
+        <p>按工单匹配夹具，追踪每件工装的领用、归还与维修</p>
+      </div>
+      <figure class="assembly">
+        <img src="./assets/fixture-assembly.webp" width="2250" height="1625" alt="夹具装配分解图" />
+        <span class="assembly-ring">定位环</span>
+        <span class="assembly-plate">压紧环</span>
+        <span class="assembly-base">底板</span>
+      </figure>
+    </section>
     <section class="login-form" aria-labelledby="login-title">
       <header class="form-intro">
-        <div class="brand login-brand">
-          <i class="brand-mark" aria-hidden="true"></i><strong>工装台</strong>
-        </div>
         <h1 id="login-title">
           {{ editing ? (identity?.mustChange ? '设置个人密码' : '修改密码') : '登录工作台' }}
         </h1>
         <p v-if="editing" id="password-help">
           {{ identity?.mustChange ? '首次登录需更换临时口令。' : '' }}新密码至少 15 个字符。
         </p>
-        <p v-else>车间夹具配置管理系统</p>
+        <p v-else>请使用您的车间账号登录</p>
       </header>
-      <fieldset v-if="!editing && demoAccounts.length" class="demo-accounts">
-        <legend>演示账号</legend>
-        <div class="demo-account-list">
-          <button
-            v-for="account in demoAccounts"
-            :key="account.code"
-            type="button"
-            :disabled="busy"
-            :aria-pressed="username === account.code"
-            @click="chooseAccount(account.code)"
-          >
-            <span>{{ roles[account.role] }}</span>
-            <strong class="mono">{{ account.code }}</strong>
-          </button>
-        </div>
-      </fieldset>
       <p v-if="notice" class="login-notice" role="status">{{ notice }}</p>
       <form @submit.prevent="editing ? change() : login()">
         <div class="login-field">
           <label for="login-account">账号</label>
-          <input
-            id="login-account"
-            v-model.trim="username"
-            :readonly="editing"
-            required
-            maxlength="40"
-            autocomplete="username"
-          />
+          <div class="input-shell">
+            <UserRound :size="18" :stroke-width="1.5" aria-hidden="true" />
+            <input
+              id="login-account"
+              v-model.trim="username"
+              :readonly="editing"
+              required
+              maxlength="40"
+              autocomplete="username"
+              placeholder="请输入账号"
+            />
+          </div>
         </div>
         <div class="login-field">
           <label for="login-password">
             {{ identity?.mustChange ? '临时口令' : editing ? '当前密码' : '密码' }}
           </label>
           <div class="input-shell">
+            <LockKeyhole :size="18" :stroke-width="1.5" aria-hidden="true" />
             <input
               id="login-password"
               ref="passwordInput"
@@ -208,6 +211,7 @@ onBeforeUnmount(() => {
               v-model="password"
               required
               autocomplete="current-password"
+              :placeholder="identity?.mustChange ? '请输入临时口令' : '请输入密码'"
             />
             <button
               type="button"
@@ -239,6 +243,7 @@ onBeforeUnmount(() => {
         <button class="primary login-submit" :disabled="busy">
           {{ busy ? '请稍候…' : editing ? '保存并重新登录' : '登录' }}
           <LoaderCircle v-if="busy" class="spin" :size="18" :stroke-width="1.5" aria-hidden="true" />
+          <ArrowRight v-else :size="18" :stroke-width="1.5" aria-hidden="true" />
         </button>
         <button
           v-if="editing"
@@ -250,10 +255,27 @@ onBeforeUnmount(() => {
           {{ identity?.mustChange ? '退出登录' : '返回工作台' }}
         </button>
       </form>
-      <p v-if="!editing" class="login-help">
-        <strong>首次登录</strong>
-        <span>{{ demoAccounts.length ? '在本机运行“查看初始口令”获取临时口令。' : '使用管理员提供的临时口令。' }}</span>
-      </p>
+      <fieldset v-if="!editing && demoAccounts.length" class="demo-accounts">
+        <legend>选择演示账号</legend>
+        <div class="demo-account-list">
+          <button
+            v-for="account in demoAccounts"
+            :key="account.code"
+            type="button"
+            :disabled="busy"
+            :aria-pressed="username === account.code"
+            @click="chooseAccount(account.code)"
+          >
+            <component :is="roleIcons[account.role]" :size="18" :stroke-width="1.5" aria-hidden="true" />
+            <span>{{ roles[account.role] }}</span>
+            <small class="mono">{{ account.code }}</small>
+          </button>
+        </div>
+      </fieldset>
+      <details v-if="!editing" class="login-help">
+        <summary>首次登录如何获取口令？<ChevronDown :size="16" :stroke-width="1.5" aria-hidden="true" /></summary>
+        <p>{{ demoAccounts.length ? '在项目目录运行“查看初始口令”，输入演示账号即可查看。' : '请向系统管理员获取临时口令。' }}已改密的账号请使用当前密码。</p>
+      </details>
     </section>
   </main>
 </template>

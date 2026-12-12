@@ -44,6 +44,13 @@ def assign(client, code, status=200):
 
 
 assert [f["code"] for f in match("WO-001")["candidates"]] == ["F-01"]
+initial = get("/orders/WO-001/plan")
+review = {f["code"]: f for f in initial["review"]}
+assert set(review) == {"F-01", "F-02", "F-03"}
+assert review["F-01"]["idleSince"] and review["F-03"]["idleSince"]
+assert review["F-02"]["state"] == "MAINTENANCE" and review["F-02"]["idleSince"] is None
+assert [f["station"] for f in initial["fits"] if f["owner"] == "F-03"] == ["B"]
+assert not request(admin, "/orders/WO-001/plan")["review"]
 new_job("TEST-SHORT", 2)
 assert match("TEST-SHORT")["shortage"] == 1
 assign(manager, "TEST-SHORT", 409)
@@ -65,6 +72,8 @@ def compete(pair):
 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
     winners = list(filter(None, pool.map(compete, [(manager, "WO-001"), (manager2, "TEST-RACE")])))
 assert len(winners) == 1
+busy = next(f for f in get("/orders/TEST-SHORT/plan")["review"] if f["code"] == "F-01")
+assert busy["orderCode"] == winners[0] and busy["state"] == "ALLOCATED" and busy["idleSince"] is None
 post("/orders/" + winners[0] + "/cancel", {})
 cancelled = get("/orders/" + winners[0] + "/history")
 assert [e["actionName"] for e in cancelled] == ["撤销分配", "确认分配"]
@@ -382,6 +391,7 @@ request(operator, "/models/K", model_edit, 403)
 request(manager, "/models/K", {**model_edit, "stations": ["Y", "Y"]}, 400)
 post("/models/K", model_edit)
 assert get(work + "/match")[0]["candidates"] == []
+assert get(work + "/plan")["fits"] == [{"owner": "K-01", "station": "Y"}]
 request(manager, work + "/assign", {"fixtures": ["K-01"]}, 409)
 assert {f["station"] for f in get("/workspace")["fits"] if f["owner"] == "K-01"} == {"Y"}
 post(work + "/edit", {**details, "station": "Y", "revision": 0})

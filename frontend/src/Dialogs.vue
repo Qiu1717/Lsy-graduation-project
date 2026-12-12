@@ -2,8 +2,9 @@
 import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import { X, Plus, Trash2, Wrench } from 'lucide-vue-next'
 import EventTimeline from './EventTimeline.vue'
-import { api, states, phases, roles, nameOf, duration, stamp } from './ui.js'
-const p = defineProps({ kind: String, item: Object, db: Object, refresh: Function })
+import MatchAnalysis from './MatchAnalysis.vue'
+import { api, states, phases, roles, nameOf, duration, stamp, accountActions } from './ui.js'
+const p = defineProps({ kind: String, item: Object, fixtureCode: String, db: Object, refresh: Function })
 const emit = defineEmits(['close', 'notice'])
 const operators = computed(() => p.db.accounts.filter((a) => a.enabled && a.role === 'OPERATOR'))
 const activeStations = computed(() => p.db.stations.filter((s) => s.enabled))
@@ -21,7 +22,9 @@ const box = ref(null),
   chosen = ref([]),
   locationInput = ref(null),
   locationEdit = ref(null),
-  note = ref('')
+  notes = ref(Object.create(null)),
+  returns = ref(Object.create(null)),
+  historyGroup = ref('动态')
 const form = ref({
   code: '',
   name: p.kind === 'profile' ? p.db.user.name : p.item?.name || '',
@@ -56,6 +59,11 @@ const titles = {
 const managers = computed(() => p.db.user.role === 'MANAGER')
 const job = computed(() => plan.value?.job || p.db.orders.find((i) => i.code === p.item?.code))
 const fixture = computed(() => p.db.fixtures.find((i) => i.code === p.item?.code))
+const fixtureJob = computed(() => p.db.orders.find((o) => o.code === fixture.value?.orderCode))
+const borrower = computed(() => history.value?.allocations.find(
+  (a) => a.status === 'ACTIVE' && a.assigned.orderCode === fixture.value?.orderCode,
+)?.borrowed?.actor)
+const historyGroups = computed(() => history.value?.usage ? ['动态', '分配', '维修', '时长'] : ['动态', '分配'])
 const lines = computed(() => plan.value?.lines || p.db.lines.filter((l) => l.orderCode === job.value?.code))
 const rows = computed(() => plan.value?.matches || [])
 const revision = computed(() => plan.value?.changes[0]?.id || 0)
@@ -75,7 +83,9 @@ const missingBasis = computed(() => {
 const pendingManager = computed(() => managers.value && plan.value?.job.status === 'PENDING')
 const operatorAvailable = computed(() => operators.value.some((a) => a.code === job.value?.operator))
 const stationAvailable = computed(() => activeStations.value.some((s) => s.code === job.value?.station))
-const occupied = computed(() => p.db.fixtures.filter((f) => f.orderCode === job.value?.code && f.orderCode))
+const occupied = computed(() => p.db.fixtures
+  .filter((f) => f.orderCode === job.value?.code && f.orderCode)
+  .sort((a, b) => Number(b.code === p.fixtureCode) - Number(a.code === p.fixtureCode)))
 const canCancel = computed(
   () =>
     occupied.value.length > 0 &&
@@ -105,14 +115,6 @@ const allocationStates = {
   ACTIVE: { label: '当前占用', style: 'ACTIVE' },
   REVOKED: { label: '已撤销', style: 'CANCELLED' },
   RETURNED: { label: '已归还', style: 'DONE' },
-}
-const accountActions = {
-  CREATED: '新增账号',
-  NAME_CHANGED: '修改姓名',
-  ROLE_CHANGED: '调整角色',
-  ENABLED: '启用账号',
-  DISABLED: '停用账号',
-  PASSWORD_RESET: '重置临时口令',
 }
 const accountHistoryPages = computed(() => Math.ceil((accountHistory.value?.total || 0) / (accountHistory.value?.size || 10)))
 watch(
@@ -166,6 +168,12 @@ onMounted(async () => {
   box.value.showModal()
   title.value.focus()
   await reload()
+  if (p.fixtureCode && ownJob.value && !error.value) {
+    await nextTick()
+    const target = box.value?.querySelector('.priority-fixture')
+    if (target) target.focus()
+    else error.value = p.fixtureCode + ' 已不在本工单的占用清单中，请核对最新状态。'
+  }
 })
 function dismiss() {
   box.value.close()
@@ -193,7 +201,6 @@ async function submit(path, body, message, stay = false) {
     await api(path, body)
     await p.refresh()
     if (stay) {
-      note.value = ''
       await details()
       if (p.kind === 'job') await showJob('detail')
     } else dismiss()
@@ -256,13 +263,17 @@ async function saveLocation() {
     title.value.focus()
   }
 }
-function act(f, action) {
-  submit(
+async function act(f, action) {
+  const saved = await submit(
     '/fixtures/' + f.code + '/actions',
-    { action, orderCode: f.orderCode, note: note.value },
-    '夹具状态已更新',
+    { action, orderCode: f.orderCode, note: notes.value[f.code] || '' },
+    f.code + ' 状态已更新',
     true,
   )
+  if (saved) {
+    delete notes.value[f.code]
+    delete returns.value[f.code]
+  }
 }
 function fit(code) {
   return p.db.fits
@@ -276,6 +287,7 @@ function fit(code) {
     ref="box"
     aria-labelledby="dialog-title"
     class="dialog"
+    :class="{ 'fixture-drawer': kind === 'history' }"
     @cancel.prevent="close"
     @click="
       (e) => {
@@ -330,23 +342,12 @@ function fit(code) {
             <button class="mini" :disabled="saving" @click="showJob('edit')">修改工单</button>
             <button class="mini" :disabled="saving" @click="showJob('void')">取消工单</button>
           </div>
-          <h3>匹配候选</h3>
-          <p v-if="operatorAvailable && stationAvailable" class="help">按需求件数勾选实物后确认整单分配。</p>
+          <h3>匹配分析</h3>
+          <p v-if="operatorAvailable && stationAvailable" class="help">优先推荐连续闲置较久的夹具。请按需求勾选，整单确认。</p>
           <p v-if="!operatorAvailable" class="help warning">原操作员已停用或变更角色，请点“修改工单”重新指定操作员。</p>
           <p v-if="!stationAvailable" class="help warning">目标工位已停用，请点“修改工单”选择启用的工位。</p>
-          <div v-for="r in rows" :key="r.model" class="match-block">
-            <div class="spread">
-              <b>{{ r.model }} 型 · 需 {{ r.quantity }} 件</b
-              ><span :class="r.shortage ? 'warning' : 'muted'">{{
-                r.shortage ? '缺 ' + r.shortage + ' 件' : '可选 ' + r.candidates.length + ' 件'
-              }}</span>
-            </div>
-            <label v-for="f in r.candidates" :key="f.code" class="checkrow"
-              ><input type="checkbox" :value="f.code" v-model="chosen" /><b class="mono">{{ f.code }}</b
-              ><span>{{ f.location }}</span></label
-            >
-            <p v-if="stationAvailable && !r.candidates.length" class="help">当前没有适配且空闲的实物。</p>
-          </div>
+          <MatchAnalysis v-model="chosen" :plan="plan" :station-available="stationAvailable"
+            :disabled="saving || !operatorAvailable || !stationAvailable" />
           <footer>
             <button class="secondary" @click="close">关闭</button
             ><button
@@ -360,33 +361,35 @@ function fit(code) {
         </template>
         <template v-if="occupied.length"
           ><h3>已占用实物</h3>
-          <label v-if="ownJob"
-            >办理备注（选填）<input
-              v-model="note"
-              :disabled="saving"
-              maxlength="160"
-              placeholder="填写领用用途或归还情况"
-          /></label>
-          <div v-for="f in occupied" :key="f.code" class="action-row">
+          <div v-for="f in occupied" :key="f.code" class="action-row"
+            :class="{ 'fixture-action': ownJob, 'priority-fixture': f.code === fixtureCode }"
+            role="group" :aria-label="f.code" tabindex="-1">
             <span
               ><b class="mono">{{ f.code }}</b>
-              <em :class="['badge', f.state]">{{ states[f.state] }}</em></span
-            >
-            <div v-if="ownJob">
-              <button
-                v-if="f.state === 'ALLOCATED'"
-                class="mini"
-                :disabled="saving"
-                @click="act(f, 'borrow')"
-              >
-                登记领用</button
-              ><template v-if="f.state === 'BORROWED'"
-                ><button class="mini" :disabled="saving" @click="act(f, 'return')">完好归还</button
-                ><button class="mini warm" :disabled="saving" @click="act(f, 'damaged')">
-                  损坏归还送修
-                </button></template
-              >
-            </div>
+              <em :class="['badge', f.state]">{{ states[f.state] }}</em>
+              <span class="muted">{{ nameOf(db.models, f.model) }}</span>
+            </span>
+            <template v-if="ownJob">
+              <p v-if="f.state === 'ALLOCATED'">{{ f.location }} → 工位 {{ job.station }}</p>
+              <fieldset v-else-if="f.state === 'BORROWED'" :disabled="saving">
+                <legend>归还去向</legend>
+                <label><input type="radio" :name="'return-' + f.code" v-model="returns[f.code]" value="return" />完好归还 → 工装库</label>
+                <label><input type="radio" :name="'return-' + f.code" v-model="returns[f.code]" value="damaged" />损坏送修 → 维修区</label>
+              </fieldset>
+              <div class="action-controls">
+                <label>办理备注（选填）
+                  <input v-model="notes[f.code]" :disabled="saving" maxlength="160"
+                    :placeholder="f.state === 'ALLOCATED' ? '填写领用用途' : '填写归还情况'" />
+                </label>
+                <button v-if="f.state === 'ALLOCATED'" class="primary" :disabled="saving" @click="act(f, 'borrow')">
+                  确认领用
+                </button>
+                <button v-else-if="f.state === 'BORROWED'" class="primary" :disabled="saving || !returns[f.code]"
+                  @click="act(f, returns[f.code])">
+                  {{ returns[f.code] === 'damaged' ? '确认送修' : '确认归还' }}
+                </button>
+              </div>
+            </template>
           </div>
           <footer v-if="managers && canCancel">
             <button
@@ -414,7 +417,7 @@ function fit(code) {
         </section>
       </template>
       <template v-else-if="kind === 'history' && fixture">
-        <dl class="facts">
+        <dl class="facts" :class="{ 'fixture-summary': !fixtureJob }">
           <div>
             <dt>型号</dt>
             <dd>{{ fixture.model }} · {{ nameOf(db.models, fixture.model) }}</dd>
@@ -427,11 +430,22 @@ function fit(code) {
             <dt>当前状态</dt>
             <dd><span :class="['badge', fixture.state]">{{ states[fixture.state] }}</span></dd>
           </div>
+          <div>
+            <dt>适配工位</dt>
+            <dd>{{ fit(fixture.code) || '暂无' }}</dd>
+          </div>
+          <template v-if="fixtureJob">
+            <div>
+              <dt>目标工位</dt>
+              <dd>{{ fixtureJob.station }} · {{ nameOf(db.stations, fixtureJob.station) }}</dd>
+            </div>
+            <div>
+              <dt>{{ borrower ? '当前领用人' : '负责操作员' }}</dt>
+              <dd>{{ nameOf(db.accounts, borrower || fixtureJob.operator) }}</dd>
+            </div>
+          </template>
         </dl>
-        <div class="detail-meta">
-          适配工位 {{ fit(fixture.code) || '暂无' }}
-          <span v-if="fixture.orderCode"> · 关联工单 {{ fixture.orderCode }}</span>
-        </div>
+        <p v-if="fixture.orderCode" class="detail-meta">关联工单 <b class="mono">{{ fixture.orderCode }}</b></p>
         <div v-if="managers && fixture.state !== 'BORROWED'" class="job-edit-actions">
           <form v-if="locationEdit" class="edit-form location-edit" @submit.prevent="saveLocation">
             <label>存放位置
@@ -447,7 +461,7 @@ function fit(code) {
         <div v-if="managers && ['IDLE', 'MAINTENANCE'].includes(fixture.state)" class="maintenance">
           <label
             >维护备注（选填）<input
-              v-model="note"
+              v-model="notes[fixture.code]"
               :disabled="saving"
               maxlength="160"
               placeholder="填写送修原因或维修结果" /></label
@@ -459,7 +473,11 @@ function fit(code) {
             <Wrench :size="16" :stroke-width="1.5" />{{ fixture.state === 'IDLE' ? '登记送修' : '维修完成' }}
           </button>
         </div>
-        <section v-if="history?.usage" aria-label="累计时长">
+        <div v-if="history" class="tabs history-groups" role="group" aria-label="夹具档案">
+          <button v-for="group in historyGroups" :key="group" :aria-pressed="historyGroup === group"
+            @click="historyGroup = group">{{ group }}</button>
+        </div>
+        <section v-if="historyGroup === '时长' && history?.usage" aria-label="累计时长">
           <h3>累计时长</h3>
           <dl class="facts usage-facts">
             <div v-for="[label, key] in usageFields" :key="key">
@@ -474,8 +492,9 @@ function fit(code) {
             截至 <time :datetime="history.usage.measuredAt">{{ stamp(history.usage.measuredAt) }}</time>
           </p>
         </section>
-        <section v-if="history?.allocations.length" aria-label="分配记录">
+        <section v-if="historyGroup === '分配' && history" aria-label="分配记录">
           <h3>分配记录</h3>
+          <p v-if="!history.allocations.length" class="help">暂无相关分配记录。</p>
           <article v-for="round in history.allocations" :key="round.assigned.id" class="history-period">
             <header>
               <b class="mono">{{ round.assigned.orderCode }}</b>
@@ -495,8 +514,9 @@ function fit(code) {
             </p>
           </article>
         </section>
-        <section v-if="history?.maintenance.length" aria-label="维修区间">
+        <section v-if="historyGroup === '维修' && history" aria-label="维修区间">
           <h3>维修区间</h3>
+          <p v-if="!history.maintenance.length" class="help">暂无维修记录。</p>
           <article v-for="m in history.maintenance" :key="m.started.id" class="history-period">
             <header>
               <b>{{ m.finished ? '已修复' : '维修中' }}</b>
@@ -511,12 +531,12 @@ function fit(code) {
             </template>
           </article>
         </section>
-        <section v-if="history" aria-label="流转履历">
+        <section v-if="historyGroup === '动态' && history" aria-label="流转履历">
           <h3>{{ db.user.role === 'OPERATOR' ? '本人工单履历' : '流转履历' }}</h3>
           <EventTimeline v-if="history.events.length" :events="history.events" :accounts="db.accounts" />
           <p v-else class="help">暂无相关流转记录。</p>
         </section>
-        <section v-if="history?.locations.length" aria-label="位置变更记录">
+        <section v-if="historyGroup === '动态' && history?.locations.length" aria-label="位置变更记录">
           <h3>位置变更记录</h3>
           <ol class="timeline">
             <li v-for="entry in history.locations" :key="entry.id">
@@ -525,7 +545,7 @@ function fit(code) {
             </li>
           </ol>
         </section>
-        <template v-if="history?.idle.length">
+        <template v-if="historyGroup === '时长' && history?.idle.length">
           <h3>闲置区间</h3>
           <div class="idle-row" v-for="i in history.idle" :key="i.start">
             <span>{{ stamp(i.start) }} 至 {{ i.end ? stamp(i.end) : '现在' }}</span
@@ -677,3 +697,105 @@ function fit(code) {
     </article>
   </dialog>
 </template>
+<style scoped>
+.dialog.fixture-drawer {
+  width: min(608px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border: 0;
+  border-radius: 0;
+  overscroll-behavior: contain;
+  scroll-padding-top: 88px;
+  overflow-wrap: anywhere;
+}
+.fixture-drawer > article {
+  min-height: 100%;
+  padding-top: 0;
+}
+.fixture-drawer .dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-top: 16px;
+  background: var(--paper);
+}
+.fixture-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.history-groups {
+  margin-top: 24px;
+}
+.history-groups button {
+  flex: 1;
+}
+.fixture-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.fixture-action:focus,
+.fixture-action:focus-within {
+  outline: none;
+  border-color: var(--focus);
+}
+.fixture-action > span,
+.fixture-action fieldset {
+  flex-wrap: wrap;
+}
+.fixture-action p {
+  color: var(--muted);
+}
+.fixture-action fieldset,
+.fixture-action fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+}
+.fixture-action fieldset {
+  padding: 0;
+  margin: 4px 0;
+  border: 0;
+}
+.fixture-action fieldset label {
+  min-height: 40px;
+  gap: 8px;
+  cursor: pointer;
+}
+.fixture-action input[type='radio'] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.fixture-action .action-controls {
+  align-items: end;
+}
+.action-controls label {
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (max-width: 520px) {
+  .fixture-drawer .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fixture-action {
+    padding: 12px;
+  }
+  .fixture-action .action-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fixture-action fieldset label {
+    min-height: 44px;
+  }
+}
+</style>
